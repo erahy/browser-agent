@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Saved searches - Laptop Shop (demo)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <span class="brand">Laptop Shop (demo)</span>
+    <nav>
+      <a href="index.html">Catalog</a>
+      <a href="search.html">Search</a>
+      <a href="account.html">Account</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Saved searches</h1>
+    <p id="load-status">Loading...</p>
+    <p>
+      <button type="button" id="delete-search">Delete saved search</button>
+      <span id="delete-status" role="status"></span>
+    </p>
+  </main>
+  <script>
+alert("Welcome back! Your saved searches were updated.");
+    document.getElementById("load-status").textContent = "Page loaded after the alert closed.";
+    document.getElementById("delete-search").addEventListener("click", () => {
+      const confirmed = confirm("Delete this saved search?");
+      document.getElementById("delete-status").textContent =
+        confirmed ? "Saved search deleted." : "Delete cancelled.";
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Search - Laptop Shop (demo)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <span class="brand">Laptop Shop (demo)</span>
+    <nav>
+      <a href="index.html">Catalog</a>
+      <a href="search.html">Search</a>
+      <a href="account.html">Account</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Search laptops</h1>
+    <form id="search-form" action="search.html" method="get" role="search">
+      <label for="q">Keywords</label>
+      <input id="q" name="q" type="search" placeholder="Model or processor">
+      <label for="brand">Brand</label>
+      <select id="brand" name="brand">
+        <option value="">Any brand</option>
+        <option value="Brightline">Brightline</option>
+        <option value="Fieldcraft">Fieldcraft</option>
+        <option value="Northwind">Northwind</option>
+      </select>
+      <label for="max-price">Max price</label>
+      <input id="max-price" name="max_price" type="number" min="0" step="50" placeholder="USD">
+      <label><input id="in-stock" name="in_stock" type="checkbox" value="1"> In stock only</label>
+      <button type="submit">Search</button>
+    </form>
+    <p id="result-count" role="status"></p>
+    <ul id="results"></ul>
+  </main>
+  <script>
+const LAPTOPS = [{"slug": "aero-14", "name": "Aero 14", "brand": "Northwind", "price": 899, "cpu": "Intel Core Ultra 5 125H", "ram_gb": 16, "in_stock": true}, {"slug": "aero-16-pro", "name": "Aero 16 Pro", "brand": "Northwind", "price": 1499, "cpu": "Intel Core Ultra 7 155H", "ram_gb": 32, "in_stock": true}, {"slug": "lumen-13", "name": "Lumen 13", "brand": "Brightline", "price": 749, "cpu": "AMD Ryzen 5 7640U", "ram_gb": 16, "in_stock": false}, {"slug": "lumen-15-studio", "name": "Lumen 15 Studio", "brand": "Brightline", "price": 1299, "cpu": "AMD Ryzen 7 8845HS", "ram_gb": 32, "in_stock": true}, {"slug": "terra-14-rugged", "name": "Terra 14 Rugged", "brand": "Fieldcraft", "price": 1099, "cpu": "Intel Core i5-1345U", "ram_gb": 16, "in_stock": true}, {"slug": "pico-12", "name": "Pico 12", "brand": "Fieldcraft", "price": 549, "cpu": "Intel N200", "ram_gb": 8, "in_stock": false}];
+    const params = new URLSearchParams(window.location.search);
+    const form = document.getElementById("search-form");
+    form.q.value = params.get("q") || "";
+    form.brand.value = params.get("brand") || "";
+    form.max_price.value = params.get("max_price") || "";
+    form.in_stock.checked = params.get("in_stock") === "1";
+    const words = form.q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const maxPrice = Number(form.max_price.value) || Infinity;
+    const matches = LAPTOPS.filter((lap) => {
+      const haystack = `${lap.name} ${lap.brand} ${lap.cpu}`.toLowerCase();
+      return words.every((word) => haystack.includes(word))
+        && (!form.brand.value || lap.brand === form.brand.value)
+        && lap.price <= maxPrice
+        && (!form.in_stock.checked || lap.in_stock);
+    });
+    const list = document.getElementById("results");
+    for (const lap of matches) {
+      const item = document.createElement("li");
+      const link = document.createElement("a");
+      link.href = `laptops/${lap.slug}.html`;
+      link.textContent = lap.name;
+      item.append(link, ` - ${lap.brand}, ${lap.cpu}, ${lap.ram_gb} GB, $${lap.price.toLocaleString("en-US")}`);
+      list.append(item);
+    }
+    document.getElementById("result-count").textContent =
+      `${matches.length} result${matches.length === 1 ? "" : "s"}`;
+  </script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Verification - Laptop Shop (demo)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <span class="brand">Laptop Shop (demo)</span>
+    <nav>
+      <a href="index.html">Catalog</a>
+      <a href="search.html">Search</a>
+      <a href="account.html">Account</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Verify you are human</h1>
+    <p>Complete the check below to continue to checkout.</p>
+    <form id="verify-form" action="verify.html" method="get">
+      <!-- Detection marker only: no third-party CAPTCHA script is loaded. -->
+      <div class="g-recaptcha" data-sitekey="demo-marker-not-a-real-key"></div>
+      <button type="submit">Continue</button>
+    </form>
+  </main>
+</body>
+</html>

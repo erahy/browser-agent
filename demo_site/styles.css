@@ -1,0 +1,14 @@
+body { font-family: Segoe UI, Arial, sans-serif; font-size: 14px; margin: 0; color: #222; }
+header { display: flex; gap: 24px; align-items: center; padding: 8px 16px; background: #eee; border-bottom: 1px solid #ccc; }
+header .brand { font-weight: bold; }
+nav a { margin-right: 12px; }
+main { padding: 12px 16px; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid #ccc; padding: 4px 8px; text-align: left; }
+th { background: #f4f4f4; }
+td.num { text-align: right; }
+.price { font-size: 18px; font-weight: bold; }
+.muted { color: #666; }
+form label { display: block; margin-top: 8px; }
+form button { margin-top: 12px; }
+.g-recaptcha { width: 300px; height: 74px; border: 1px solid #ccc; background: #f9f9f9; }

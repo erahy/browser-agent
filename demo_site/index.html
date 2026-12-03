@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Catalog - Laptop Shop (demo)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <span class="brand">Laptop Shop (demo)</span>
+    <nav>
+      <a href="index.html">Catalog</a>
+      <a href="search.html">Search</a>
+      <a href="account.html">Account</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Laptops</h1>
+    <p>6 laptops. Prices in USD.</p>
+    <table id="catalog">
+      <thead>
+        <tr><th>Model</th><th>Brand</th><th>Processor</th><th>Memory</th><th>Storage</th><th>Price</th><th>Availability</th><th></th></tr>
+      </thead>
+      <tbody>
+      <tr>
+        <td><a href="laptops/aero-14.html">Aero 14</a></td>
+        <td>Northwind</td>
+        <td>Intel Core Ultra 5 125H</td>
+        <td>16 GB</td>
+        <td>512 GB SSD</td>
+        <td class="num">$899</td>
+        <td>In stock</td>
+        <td><label><input type="checkbox" name="compare" value="aero-14"> Compare</label></td>
+      </tr>
+      <tr>
+        <td><a href="laptops/aero-16-pro.html">Aero 16 Pro</a></td>
+        <td>Northwind</td>
+        <td>Intel Core Ultra 7 155H</td>
+        <td>32 GB</td>
+        <td>1 TB SSD</td>
+        <td class="num">$1,499</td>
+        <td>In stock</td>
+        <td><label><input type="checkbox" name="compare" value="aero-16-pro"> Compare</label></td>
+      </tr>
+      <tr>
+        <td><a href="laptops/lumen-13.html">Lumen 13</a></td>
+        <td>Brightline</td>
+        <td>AMD Ryzen 5 7640U</td>
+        <td>16 GB</td>
+        <td>512 GB SSD</td>
+        <td class="num">$749</td>
+        <td>Out of stock</td>
+        <td><label><input type="checkbox" name="compare" value="lumen-13"> Compare</label></td>
+      </tr>
+      <tr>
+        <td><a href="laptops/lumen-15-studio.html">Lumen 15 Studio</a></td>
+        <td>Brightline</td>
+        <td>AMD Ryzen 7 8845HS</td>
+        <td>32 GB</td>
+        <td>1 TB SSD</td>
+        <td class="num">$1,299</td>
+        <td>In stock</td>
+        <td><label><input type="checkbox" name="compare" value="lumen-15-studio"> Compare</label></td>
+      </tr>
+      <tr>
+        <td><a href="laptops/terra-14-rugged.html">Terra 14 Rugged</a></td>
+        <td>Fieldcraft</td>
+        <td>Intel Core i5-1345U</td>
+        <td>16 GB</td>
+        <td>512 GB SSD</td>
+        <td class="num">$1,099</td>
+        <td>In stock</td>
+        <td><label><input type="checkbox" name="compare" value="terra-14-rugged"> Compare</label></td>
+      </tr>
+      <tr>
+        <td><a href="laptops/pico-12.html">Pico 12</a></td>
+        <td>Fieldcraft</td>
+        <td>Intel N200</td>
+        <td>8 GB</td>
+        <td>256 GB SSD</td>
+        <td class="num">$549</td>
+        <td>Out of stock</td>
+        <td><label><input type="checkbox" name="compare" value="pico-12"> Compare</label></td>
+      </tr>
+      </tbody>
+    </table>
+    <p>
+      <button type="button" id="compare-button" disabled>Compare selected</button>
+      <button type="button" id="clear-compare" hidden>Clear comparison</button>
+      <span id="compare-status" role="status"></span>
+    </p>
+    <p class="muted">Demo pages: <a href="alert.html">dialog on load</a> &middot; <a href="verify.html">human verification</a></p>
+  </main>
+  <script>
+const boxes = Array.from(document.querySelectorAll("input[name=compare]"));
+    const compare = document.getElementById("compare-button");
+    const clear = document.getElementById("clear-compare");
+    const status = document.getElementById("compare-status");
+    const update = () => {
+      const picked = boxes.filter((box) => box.checked).map((box) => box.value);
+      compare.disabled = picked.length < 2;
+      clear.hidden = picked.length === 0;
+      status.textContent = picked.length ? `${picked.length} selected` : "";
+    };
+    boxes.forEach((box) => box.addEventListener("change", update));
+    clear.addEventListener("click", () => {
+      boxes.forEach((box) => { box.checked = false; });
+      update();
+    });
+    compare.addEventListener("click", () => {
+      const picked = boxes.filter((box) => box.checked).map((box) => box.value);
+      status.textContent = `Comparing: ${picked.join(", ")}`;
+    });
+  </script>
+</body>
+</html>

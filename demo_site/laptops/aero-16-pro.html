@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Aero 16 Pro - Laptop Shop (demo)</title>
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+  <header>
+    <span class="brand">Laptop Shop (demo)</span>
+    <nav>
+      <a href="../index.html">Catalog</a>
+      <a href="../search.html">Search</a>
+      <a href="../account.html">Account</a>
+    </nav>
+  </header>
+  <main>
+    <p><a href="../index.html">&larr; Back to catalog</a></p>
+    <h1>Aero 16 Pro</h1>
+    <p class="price">$1,499</p>
+    <table class="specs">
+      <tr><th>Brand</th><td>Northwind</td></tr>
+      <tr><th>Processor</th><td>Intel Core Ultra 7 155H</td></tr>
+      <tr><th>Memory</th><td>32 GB</td></tr>
+      <tr><th>Storage</th><td>1 TB SSD</td></tr>
+      <tr><th>Display</th><td>16.0&quot; 2560x1600 IPS</td></tr>
+      <tr><th>Weight</th><td>1.9 kg</td></tr>
+      <tr><th>Availability</th><td id="availability">In stock</td></tr>
+    </table>
+    <p>
+      <label for="quantity">Quantity</label>
+      <input id="quantity" name="quantity" type="number" min="1" max="5" value="1">
+      <button type="button" id="add-to-cart">Add to cart</button>
+    </p>
+    <p id="cart-status" role="status"></p>
+  </main>
+  <script>
+document.getElementById("add-to-cart").addEventListener("click", () => {
+      const quantity = document.getElementById("quantity").value;
+      document.getElementById("cart-status").textContent = `Added ${quantity} to cart.`;
+    });
+  </script>
+</body>
+</html>
