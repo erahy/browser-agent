@@ -6,7 +6,11 @@ from playwright.async_api import Page
 from pydantic import ValidationError
 
 from browser_agent.errors import ObservationError
-from browser_agent.observation.models import AGENT_ID_ATTRIBUTE, PageObservation
+from browser_agent.observation.models import (
+    AGENT_ID_ATTRIBUTE,
+    DOCUMENT_ID_PROPERTY,
+    PageObservation,
+)
 
 DEFAULT_MAX_ELEMENTS = 150
 DEFAULT_MAX_TEXT_CHARS = 4_000
@@ -35,6 +39,7 @@ async def observe_page(
         raise ValueError("max_text_chars must not be negative")
     options = {
         "attribute": AGENT_ID_ATTRIBUTE,
+        "documentIdProperty": DOCUMENT_ID_PROPERTY,
         "maxElements": max_elements,
         "maxTextChars": max_text_chars,
         "includeHidden": include_hidden,

@@ -1,3 +1,6 @@
+from typing import ClassVar
+
+
 class BrowserAgentError(Exception):
     """Base class for every error raised by browser_agent."""
 
@@ -45,3 +48,128 @@ class ScreenshotError(BrowserError):
 
 class ObservationError(BrowserAgentError):
     """The page could not be observed, typically because it navigated mid-observation."""
+
+
+class ActionError(BrowserAgentError):
+    """An action could not be carried out."""
+
+    def __init__(self, message: str, *, action_kind: str, agent_id: str | None = None) -> None:
+        super().__init__(message)
+        self.action_kind = action_kind
+        self.agent_id = agent_id
+
+
+class ActionFailedError(ActionError):
+    """The page, as it is now, does not allow the action.
+
+    The executor reports these as a failed ``ActionResult`` (data) rather than raising, because
+    the agent loop is expected to react to them: observe again, pick another element, or hand
+    over to a human. ``ActionResult.raise_for_error()`` turns the result back into this error.
+    """
+
+    failure_kind: ClassVar[str] = "action_failed"
+
+
+class ElementNotFoundError(ActionFailedError):
+    """No element in the page carries the targeted ``data-agent-id`` any more."""
+
+    failure_kind: ClassVar[str] = "element_not_found"
+
+
+class StaleObservationError(ElementNotFoundError):
+    """The page shows a different document than the observation the id came from."""
+
+    failure_kind: ClassVar[str] = "stale_observation"
+
+
+class ElementNotVisibleError(ActionFailedError):
+    """The element exists but is hidden, collapsed or fully transparent."""
+
+    failure_kind: ClassVar[str] = "element_not_visible"
+
+
+class ElementDisabledError(ActionFailedError):
+    """The element is disabled (``disabled`` or ``aria-disabled``)."""
+
+    failure_kind: ClassVar[str] = "element_disabled"
+
+
+class ElementNotEditableError(ActionFailedError):
+    """The element accepts text in principle but is read-only."""
+
+    failure_kind: ClassVar[str] = "element_not_editable"
+
+
+class UnsupportedElementError(ActionFailedError):
+    """The action does not apply to this kind of element (e.g. select on a button)."""
+
+    failure_kind: ClassVar[str] = "unsupported_element"
+
+
+class OptionNotFoundError(ActionFailedError):
+    """The select element has no enabled option with the requested value or label."""
+
+    failure_kind: ClassVar[str] = "option_not_found"
+
+
+class InvalidActionError(ActionFailedError):
+    """The browser rejected the action's input (unknown key, text a number field refuses)."""
+
+    failure_kind: ClassVar[str] = "invalid_action"
+
+
+class HumanInterventionRequiredError(ActionFailedError):
+    """The action touches something only a human should handle. The agent must not proceed."""
+
+    failure_kind: ClassVar[str] = "human_intervention_required"
+
+
+class SensitiveInputBlockedError(HumanInterventionRequiredError):
+    """Typing into a password, one-time-code or card field is not allowed for this executor."""
+
+    failure_kind: ClassVar[str] = "sensitive_input_blocked"
+
+
+class CaptchaBlockedError(HumanInterventionRequiredError):
+    """The target is, or submits, a CAPTCHA. The agent never interacts with CAPTCHAs."""
+
+    failure_kind: ClassVar[str] = "captcha_blocked"
+
+
+class ActionTimeoutError(ActionError):
+    """Playwright did not complete the action, or the navigation it started, in time."""
+
+    def __init__(self, *, action_kind: str, agent_id: str | None, timeout_ms: int) -> None:
+        target = f" on {agent_id}" if agent_id else ""
+        super().__init__(
+            f"{action_kind}{target} timed out after {timeout_ms} ms",
+            action_kind=action_kind,
+            agent_id=agent_id,
+        )
+        self.timeout_ms = timeout_ms
+
+
+class ActionNavigationError(ActionError):
+    """The action started a navigation that produced no document (refused, DNS, invalid URL)."""
+
+    def __init__(
+        self,
+        url: str,
+        reason: str,
+        error_code: str | None,
+        *,
+        action_kind: str,
+        agent_id: str | None = None,
+    ) -> None:
+        super().__init__(
+            f"Navigation to {url} caused by {action_kind} failed: {reason}",
+            action_kind=action_kind,
+            agent_id=agent_id,
+        )
+        self.url = url
+        self.reason = reason
+        self.error_code = error_code
+
+
+class ActionExecutionError(ActionError):
+    """Playwright failed in a way the executor does not map to a more specific error."""

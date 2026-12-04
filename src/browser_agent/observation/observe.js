@@ -152,6 +152,13 @@
     return el.closest("[aria-disabled=true]") === null;
   };
 
+  // One random id per document, so the action layer can tell that an observation (and the
+  // agent ids in it) belongs to a document that has since been replaced by a navigation.
+  const DOC_ID = options.documentIdProperty;
+  if (typeof window[DOC_ID] !== "string") {
+    window[DOC_ID] = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  }
+
   const candidates = Array.from(document.querySelectorAll(INTERACTIVE_SELECTOR));
 
   // Ids are never reused within a document: a counter on window survives across
@@ -237,6 +244,7 @@
   if (/\bcaptcha\b/i.test(bodyText)) captchaMarkers.push("text:captcha");
 
   return {
+    document_id: window[DOC_ID],
     url: window.location.href,
     title: document.title,
     text: bodyText.slice(0, options.maxTextChars),

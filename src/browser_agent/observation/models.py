@@ -1,6 +1,9 @@
 from pydantic import BaseModel, ConfigDict, Field
 
 AGENT_ID_ATTRIBUTE = "data-agent-id"
+# Property on ``window`` holding a random id for the current document. A navigation or reload
+# creates a new document, so a different id means agent ids from older observations are stale.
+DOCUMENT_ID_PROPERTY = "__browserAgentDocumentId"
 
 
 def agent_selector(agent_id: str) -> str:
@@ -53,6 +56,7 @@ class PageObservation(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    document_id: str = Field(description="Random id of the observed document; new per load.")
     url: str
     title: str
     text: str

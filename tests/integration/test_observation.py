@@ -80,6 +80,11 @@ async def test_ids_are_stable_across_observations(
     second_ids = {el.agent_id: (el.tag, el.name, el.href) for el in second.elements}
     assert first_ids.items() <= second_ids.items()
 
+    assert first.document_id == second.document_id
+    await session.page.reload()
+    reloaded = await observe_page(session.page)
+    assert reloaded.document_id != first.document_id
+
     clear = next(el for el in second.elements if el.name == "Clear comparison")
     assert clear.agent_id not in first_ids
     assert next(el for el in second.elements if el.name == "Compare selected").enabled
