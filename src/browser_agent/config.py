@@ -23,6 +23,14 @@ class BrowserSettings(BaseSettings):
     navigation_timeout_ms: int = Field(default=15_000, gt=0, le=300_000)
     action_timeout_ms: int = Field(default=5_000, gt=0, le=120_000)
     artifacts_dir: Path = Path("artifacts")
+    max_steps: int = Field(default=25, ge=1, le=500, description="Decisions allowed per run.")
+    max_consecutive_failures: int = Field(
+        default=3,
+        ge=1,
+        le=50,
+        description="Failed steps in a row (invalid answer, refused action, browser error) "
+        "after which a run stops.",
+    )
 
     @property
     def viewport(self) -> ViewportSize:

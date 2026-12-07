@@ -1,0 +1,116 @@
+"""Plain-text rendering of a :class:`DecisionContext` for language-model providers.
+
+The rendering is compact (one line per element) and deterministic, so prompts can be compared in
+tests and token use stays predictable. Masked values are never shown, only marked as masked.
+"""
+
+import json
+
+from browser_agent.decision.models import ActDecision, DecisionContext, StepRecord
+from browser_agent.observation.models import InteractiveElement, PageObservation
+
+SYSTEM_PROMPT = """\
+You control a web browser to achieve the user's goal. Each turn you get the goal, the steps \
+taken so far and the current page: its URL, title, visible text and interactive elements. Each \
+element has an id such as e7; ids are valid only for the page they were listed on.
+
+Answer with exactly one JSON decision:
+- {"kind": "act", "action": {...}, "reason": "..."} to perform one action;
+- {"kind": "finish", "answer": "...", "data": {...}} when the goal is achieved;
+- {"kind": "ask_human", "reason": "..."} when you need a human: a login, a CAPTCHA, payment \
+or personal details, or information only the user has.
+
+Never try to get past a CAPTCHA, a login or another access control yourself. Check the result \
+of each action in the next observation before you rely on it.
+"""
+
+DEFAULT_HISTORY_STEPS = 10
+DEFAULT_TEXT_CHARS = 3_000
+
+
+def render_element(element: InteractiveElement) -> str:
+    parts = [f"[{element.agent_id}]", element.tag]
+    if element.input_type and element.input_type != element.tag:
+        parts.append(f"type={element.input_type}")
+    if element.role and element.role != element.tag:
+        parts.append(f"role={element.role}")
+    if element.name:
+        parts.append(json.dumps(element.name))
+    if element.label and element.label != element.name:
+        parts.append(f"label={json.dumps(element.label)}")
+    if element.placeholder:
+        parts.append(f"placeholder={json.dumps(element.placeholder)}")
+    if element.href:
+        parts.append(f"href={element.href}")
+    if element.value_masked:
+        parts.append("value=(masked)")
+    elif element.value:
+        parts.append(f"value={json.dumps(element.value)}")
+    if element.checked is not None:
+        parts.append("checked" if element.checked else "unchecked")
+    if not element.enabled:
+        parts.append("disabled")
+    if not element.in_viewport:
+        parts.append("(off-screen)")
+    return " ".join(parts)
+
+
+def render_observation(
+    observation: PageObservation, *, max_text_chars: int = DEFAULT_TEXT_CHARS
+) -> str:
+    lines = [f"URL: {observation.url}", f"Title: {observation.title}"]
+    signals = observation.signals
+    if signals.likely_captcha:
+        lines.append("Warning: this page appears to contain a CAPTCHA.")
+    if signals.likely_login_wall:
+        lines.append("Note: this page has a password field (login or account form).")
+
+    text = observation.text
+    truncated = observation.text_truncated or len(text) > max_text_chars
+    lines += ["", "Page text:", text[:max_text_chars] + (" [...]" if truncated else "")]
+
+    lines += ["", "Interactive elements:"]
+    lines += [render_element(element) for element in observation.elements] or ["(none)"]
+    if observation.elements_truncated:
+        hidden = observation.interactive_visible - len(observation.elements)
+        lines.append(f"(and {hidden} more not listed; scroll to see them)")
+    return "\n".join(lines)
+
+
+def render_step(step: StepRecord) -> str:
+    decision = step.decision
+    if decision is None:
+        head = "invalid answer"
+    elif isinstance(decision, ActDecision):
+        action = decision.action.model_dump(mode="json", exclude_none=True)
+        head = f"{json.dumps(action, sort_keys=True)} ({decision.reason})"
+    else:
+        head = decision.kind
+    lines = [f"{step.index}. {head}"]
+    if step.error is not None:
+        lines.append(f"   failed: {step.error}")
+    lines += [f"   - {change}" for change in step.changes]
+    if step.result is not None and not step.changes and step.error is None:
+        lines.append("   - nothing visible changed")
+    return "\n".join(lines)
+
+
+def render_context(context: DecisionContext, *, history_steps: int = DEFAULT_HISTORY_STEPS) -> str:
+    """The user message for one decision: goal, recent steps and the current page."""
+    recent = context.history[-history_steps:] if history_steps > 0 else ()
+    omitted = len(context.history) - len(recent)
+    history = [render_step(step) for step in recent]
+    if omitted:
+        history.insert(0, f"({omitted} earlier step(s) omitted)")
+    return "\n".join(
+        [
+            f"Goal: {context.goal}",
+            f"Step {context.step} of at most {context.max_steps}.",
+            "",
+            "Steps so far:",
+            *(history or ["(none)"]),
+            "",
+            "Current page:",
+            render_observation(context.observation),
+        ]
+    )

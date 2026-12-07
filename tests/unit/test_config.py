@@ -16,6 +16,8 @@ def isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "NAVIGATION_TIMEOUT_MS",
         "ACTION_TIMEOUT_MS",
         "ARTIFACTS_DIR",
+        "MAX_STEPS",
+        "MAX_CONSECUTIVE_FAILURES",
     ):
         monkeypatch.delenv(f"BROWSER_AGENT_{name}", raising=False)
 
@@ -27,6 +29,8 @@ def test_defaults() -> None:
     assert settings.navigation_timeout_ms == 15_000
     assert settings.action_timeout_ms == 5_000
     assert settings.artifacts_dir == Path("artifacts")
+    assert settings.max_steps == 25
+    assert settings.max_consecutive_failures == 3
 
 
 def test_reads_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -65,6 +69,9 @@ def test_ignores_unrelated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         ("action_timeout_ms", 120_001),
         ("viewport_width", 100),
         ("viewport_height", 10_000),
+        ("max_steps", 0),
+        ("max_steps", 501),
+        ("max_consecutive_failures", 0),
     ],
 )
 def test_rejects_out_of_range_values(field: str, value: int) -> None:

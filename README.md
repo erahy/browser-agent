@@ -4,8 +4,10 @@ An autonomous browser agent built on Playwright (Python). The goal is to take a 
 task, plan it, and drive a real browser through observe → act → verify → recover until the task
 is done, pausing for a human at logins, CAPTCHAs and other access controls.
 
-The browser layer, page observation and the action layer exist; the planning agent loop does
-not yet.
+The browser layer, page observation, the action layer and the observe → decide → act loop
+exist. There is no LLM provider yet: decisions come from a deterministic scripted model, used by
+tests and demos. Goal verification and recovery strategies beyond "tell the model what failed"
+are not built.
 
 ## What exists today
 
@@ -51,22 +53,40 @@ not yet.
     elements added/removed, values, checked and enabled states that changed, whether the
     target now holds the filled text, selected option or checked state, scroll movement, new
     dialogs. It states facts; judging the goal is a later step.
+- **Decisions** (`browser_agent.decision`): the `DecisionModel` protocol
+  (`decide(context) -> Decision`) that a real LLM provider will implement. A decision is one of
+  `act` (one typed action plus a reason), `finish` (answer and structured data) or `ask_human`
+  (reason). Raw model output is validated with `parse_decision`; an invalid answer raises
+  `InvalidDecisionError` and is never executed. `render_context` turns the goal, the recent
+  steps and the current page into a compact prompt (one line per element, masked values never
+  shown), and `decision_json_schema()` gives the schema for structured-output modes.
+  `ScriptedDecisionModel` replays a fixed script; it is not a language model. Script steps can be
+  functions of the context, so they can look elements up by name (`element_id(ctx,
+  name="Keywords")`) the way a model reads ids from the observation.
+- **Agent loop** (`browser_agent.agent.BrowserAgent`): `run(goal, start_url=...)` observes the
+  page, asks the model for a decision, performs it through `ActionExecutor.perform`, feeds the
+  new observation and the step history back, and repeats. Every step is recorded as a
+  `StepRecord` (decision, action result, what changed, error). The run returns an `AgentRun`
+  with a status: `finished`, `needs_human` (CAPTCHA on the page, a refused sensitive input, or
+  the model asked), `step_budget_exhausted` (`BROWSER_AGENT_MAX_STEPS`), `too_many_failures`
+  (`BROWSER_AGENT_MAX_CONSECUTIVE_FAILURES` failed steps in a row), `model_error` or
+  `browser_error`. Invalid answers, refused actions, action timeouts and navigation errors are
+  recorded and shown to the model on the next step instead of ending the run.
 - **Demo site** (`demo_site/`): a small static laptop shop: catalog, six detail pages, a working
   client-side search form, a sign-in page, a page that opens an alert on load (and a confirm on
   click), and a page with a CAPTCHA marker. `browser_agent.demo_server.DemoServer` serves it on
   an ephemeral `127.0.0.1` port from a background thread.
 
 Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/0001-architecture-and-observation-model.md),
-[docs/adr/0002-action-layer.md](docs/adr/0002-action-layer.md).
+[docs/adr/0002-action-layer.md](docs/adr/0002-action-layer.md),
+[docs/adr/0003-decision-model-and-agent-loop.md](docs/adr/0003-decision-model-and-agent-loop.md).
 
 ## Planned (not built yet)
 
-- Agent loop: goal → plan → observe → choose action → act → verify → retry/recover → confirm
-  completion against the goal.
-- Pluggable LLM providers.
-- Human hand-off when a login wall, CAPTCHA or other access control is detected. The agent will
-  never try to bypass them.
-- Action history, traces, structured final results.
+- LLM providers behind `DecisionModel` (an OpenAI-compatible HTTP provider first).
+- Goal-completion verification: today `finish` is the model's claim and is not checked.
+- Explicit planning (task decomposition before acting) and recovery strategies.
+- Trace export (JSON per run, screenshots per step).
 - More demo-site scenarios (changed layouts, slow pages, multi-step forms).
 
 ## Setup
@@ -134,6 +154,52 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+Running a goal with the scripted model (the same loop a real model will drive):
+
+```python
+import asyncio
+
+from browser_agent.actions import FillAction, SubmitAction
+from browser_agent.agent import BrowserAgent
+from browser_agent.browser import BrowserSession
+from browser_agent.decision import (
+    ActDecision,
+    FinishDecision,
+    ScriptedDecisionModel,
+    element_id,
+)
+from browser_agent.demo_server import DemoServer
+
+script = ScriptedDecisionModel(
+    [
+        lambda ctx: ActDecision(
+            action=FillAction(agent_id=element_id(ctx, name="Keywords"), text="Ryzen"),
+            reason="search by processor",
+        ),
+        lambda ctx: ActDecision(
+            action=SubmitAction(agent_id=element_id(ctx, name="Search", tag="button")),
+            reason="run the search",
+        ),
+        FinishDecision(answer="Lumen 13 and Lumen 15 Studio have Ryzen processors"),
+    ]
+)
+
+
+async def main() -> None:
+    with DemoServer() as server:
+        async with BrowserSession() as session:
+            agent = BrowserAgent(session, script)
+            run = await agent.run(
+                "Find laptops with a Ryzen CPU", start_url=server.url("search.html")
+            )
+            print(run.status, run.answer)  # finished Lumen 13 and Lumen 15 Studio ...
+            for step in run.steps:
+                print(step.index, step.decision.kind if step.decision else None, step.changes)
+
+
+asyncio.run(main())
+```
+
 ## Layout
 
 ```
@@ -144,6 +210,8 @@ src/browser_agent/
   browser/             session lifecycle, navigation results, events
   observation/         observe.js (runs in the page), models, observe_page()
   actions/             action models, ActionExecutor, target.js (runs in the page), verify
+  decision/            Decision models, DecisionModel protocol, prompt rendering, scripted model
+  agent/               BrowserAgent loop and AgentRun
 demo_site/             static demo shop
 tests/unit/            no browser
 tests/integration/     real headless Chromium (marker: browser)
