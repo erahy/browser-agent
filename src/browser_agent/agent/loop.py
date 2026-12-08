@@ -17,8 +17,10 @@ action timeout. Failures that need a person (CAPTCHA, sensitive input) stop the 
 ``needs_human``. A model that raises anything other than an invalid answer ends the run with
 ``model_error``; a page that cannot be observed ends it with ``browser_error``.
 
-``finish`` is the model's claim that the goal is met. Verifying that claim against the goal is
-not part of this loop yet.
+``finish`` is the model's claim that the goal is met. When the run is given a
+:class:`GoalCheck`, the claim and the page the model finished on are checked against it and the
+run carries a :class:`GoalVerdict`; a run that ends without a claim gets a ``not_met`` verdict.
+The verdict does not change the run's status: ``finished`` still means "the model said so".
 """
 
 import logging
@@ -40,6 +42,7 @@ from browser_agent.decision.models import (
     StepRecord,
 )
 from browser_agent.errors import BrowserAgentError
+from browser_agent.evaluation.goal import GoalCheck, GoalVerdict, verify_goal
 from browser_agent.observation.models import PageObservation
 from browser_agent.observation.observer import observe_page
 
@@ -68,11 +71,19 @@ class AgentRun(BaseModel):
     steps: tuple[StepRecord, ...] = ()
     final_url: str | None = None
     duration_ms: int = Field(ge=0)
+    verdict: GoalVerdict | None = Field(
+        default=None, description="Goal verification result; None when no check was given."
+    )
 
     @property
     def succeeded(self) -> bool:
-        """The model reported the goal as achieved (not yet independently verified)."""
+        """The model reported the goal as achieved. See :attr:`goal_met` for the checked result."""
         return self.status == "finished"
+
+    @property
+    def goal_met(self) -> bool:
+        """A goal check was given and every criterion passed."""
+        return self.verdict is not None and self.verdict.met
 
 
 class BrowserAgent:
@@ -92,19 +103,23 @@ class BrowserAgent:
         self._model = model
         self._executor = ActionExecutor(session) if executor is None else executor
 
-    async def run(self, goal: str, *, start_url: str | None = None) -> AgentRun:
+    async def run(
+        self, goal: str, *, start_url: str | None = None, check: GoalCheck | None = None
+    ) -> AgentRun:
+        """Run one goal; with ``check``, verify the outcome and attach the verdict."""
         goal = goal.strip()
         if not goal:
             raise ValueError("goal must not be empty")
-        return await _Run(self, goal).execute(start_url)
+        return await _Run(self, goal, check).execute(start_url)
 
 
 class _Run:
     """State of one run; kept separate so a :class:`BrowserAgent` can run several goals."""
 
-    def __init__(self, agent: BrowserAgent, goal: str) -> None:
+    def __init__(self, agent: BrowserAgent, goal: str, check: GoalCheck | None) -> None:
         self.agent = agent
         self.goal = goal
+        self.check = check
         settings = agent._session.settings
         self.max_steps = settings.max_steps
         self.max_failures = settings.max_consecutive_failures
@@ -149,12 +164,21 @@ class _Run:
             else:
                 if isinstance(decision, FinishDecision):
                     self.record(StepRecord(index=index, decision=decision, url=observation.url))
+                    verdict = None
+                    if self.check is not None:
+                        verdict = verify_goal(
+                            self.check,
+                            answer=decision.answer,
+                            data=decision.data,
+                            observation=observation,
+                        )
                     return self.finish(
                         "finished",
                         "the model reported the goal as achieved",
                         url=observation.url,
                         answer=decision.answer,
                         data=decision.data,
+                        verdict=verdict,
                     )
                 if isinstance(decision, AskHumanDecision):
                     self.record(StepRecord(index=index, decision=decision, url=observation.url))
@@ -243,8 +267,13 @@ class _Run:
         url: str | None = None,
         answer: str | None = None,
         data: dict[str, JsonValue] | None = None,
+        verdict: GoalVerdict | None = None,
     ) -> AgentRun:
         logger.info("run ended: %s (%s) after %d step(s)", status, reason, len(self.steps))
+        if verdict is None and self.check is not None and status != "finished":
+            verdict = GoalVerdict.no_claim(status, reason)
+        if verdict is not None:
+            logger.info("goal verdict: %s (%s)", verdict.status, verdict.reason)
         return AgentRun(
             goal=self.goal,
             status=status,
@@ -254,4 +283,5 @@ class _Run:
             steps=tuple(self.steps),
             final_url=url,
             duration_ms=round((time.perf_counter() - self.started) * 1000),
+            verdict=verdict,
         )

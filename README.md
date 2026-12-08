@@ -6,7 +6,8 @@ is done, pausing for a human at logins, CAPTCHAs and other access controls.
 
 The browser layer, page observation, the action layer and the observe → decide → act loop
 exist. There is no LLM provider yet: decisions come from a deterministic scripted model, used by
-tests and demos. Goal verification and recovery strategies beyond "tell the model what failed"
+tests and demos. A finished run can be verified against a goal check written in advance, and
+three reproducible demo scenarios use it. Recovery strategies beyond "tell the model what failed"
 are not built.
 
 ## What exists today
@@ -72,6 +73,17 @@ are not built.
   (`BROWSER_AGENT_MAX_CONSECUTIVE_FAILURES` failed steps in a row), `model_error` or
   `browser_error`. Invalid answers, refused actions, action timeouts and navigation errors are
   recorded and shown to the model on the next step instead of ending the run.
+- **Goal verification** (`browser_agent.evaluation`): a `GoalCheck` lists facts that must hold
+  when the goal is met: a regex for the final URL, texts the final page must show, texts the
+  answer must mention, and exact values in `finish.data`. `run(..., check=...)` checks the
+  model's `finish` claim and the page it finished on, and attaches a `GoalVerdict` (`met`,
+  `not_met` or `unverifiable`, with a result per criterion) to the `AgentRun`. A run that ends
+  without a `finish` is `not_met`. The status stays `finished` either way, because it records
+  what the model claimed; `run.goal_met` is the checked result. The checks are literal; they
+  do not judge free-form answers.
+- **Demo scenarios** (`browser_agent.scenarios`): `search-by-processor`,
+  `filter-by-price-and-stock` and `extract-detail-specs`, each a goal, a start page and a
+  `GoalCheck`, plus a scripted solution that reads its answer from the observed page.
 - **Demo site** (`demo_site/`): a small static laptop shop: catalog, six detail pages, a working
   client-side search form, a sign-in page, a page that opens an alert on load (and a confirm on
   click), and a page with a CAPTCHA marker. `browser_agent.demo_server.DemoServer` serves it on
@@ -79,12 +91,14 @@ are not built.
 
 Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/0001-architecture-and-observation-model.md),
 [docs/adr/0002-action-layer.md](docs/adr/0002-action-layer.md),
-[docs/adr/0003-decision-model-and-agent-loop.md](docs/adr/0003-decision-model-and-agent-loop.md).
+[docs/adr/0003-decision-model-and-agent-loop.md](docs/adr/0003-decision-model-and-agent-loop.md),
+[docs/adr/0004-goal-verification.md](docs/adr/0004-goal-verification.md).
 
 ## Planned (not built yet)
 
 - LLM providers behind `DecisionModel` (an OpenAI-compatible HTTP provider first).
-- Goal-completion verification: today `finish` is the model's claim and is not checked.
+- Feeding a `not_met` verdict back to the model so it can keep working instead of ending.
+- A demo entry point that runs the scenarios and prints their verdicts.
 - Explicit planning (task decomposition before acting) and recovery strategies.
 - Trace export (JSON per run, screenshots per step).
 - More demo-site scenarios (changed layouts, slow pages, multi-step forms).
@@ -200,6 +214,35 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+### Running a demo scenario with goal verification
+
+```python
+import asyncio
+
+from browser_agent.agent import BrowserAgent
+from browser_agent.browser import BrowserSession
+from browser_agent.decision import ScriptedDecisionModel
+from browser_agent.demo_server import DemoServer
+from browser_agent.scenarios import scenario
+
+
+async def main() -> None:
+    demo = scenario("filter-by-price-and-stock")
+    with DemoServer() as server:
+        async with BrowserSession() as session:
+            agent = BrowserAgent(session, ScriptedDecisionModel(demo.scripted_solution()))
+            run = await agent.run(
+                demo.goal, start_url=server.url(demo.start_path), check=demo.check
+            )
+    print(run.answer)  # 1 matching laptop(s): Aero 14
+    print(run.verdict.status, run.verdict.reason)  # met all 5 criteria passed
+    for criterion in run.verdict.criteria:
+        print(criterion.status, criterion.criterion)
+
+
+asyncio.run(main())
+```
+
 ## Layout
 
 ```
@@ -212,6 +255,8 @@ src/browser_agent/
   actions/             action models, ActionExecutor, target.js (runs in the page), verify
   decision/            Decision models, DecisionModel protocol, prompt rendering, scripted model
   agent/               BrowserAgent loop and AgentRun
+  evaluation/          GoalCheck, verify_goal, GoalVerdict
+  scenarios.py         demo scenarios with goal checks and scripted solutions
 demo_site/             static demo shop
 tests/unit/            no browser
 tests/integration/     real headless Chromium (marker: browser)

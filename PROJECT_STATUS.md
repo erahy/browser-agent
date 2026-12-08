@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-07 (session 3)
+Last updated: 2026-12-08 (session 4)
 
 ## Objective
 
@@ -25,7 +25,11 @@ src/browser_agent/
                     DecisionModel protocol, parse_decision, prompt rendering,
                     ScriptedDecisionModel + element_id (deterministic, not an LLM)
   agent/            BrowserAgent.run(goal, start_url): observe -> decide -> perform -> record,
-                    step budget, consecutive-failure limit, CAPTCHA hand-off; AgentRun
+                    step budget, consecutive-failure limit, CAPTCHA hand-off; AgentRun with an
+                    optional GoalVerdict
+  evaluation/       GoalCheck (url regex, page texts, answer texts, exact finish.data values),
+                    verify_goal -> GoalVerdict (met / not_met / unverifiable, per criterion)
+  scenarios.py      3 demo scenarios (goal, start page, GoalCheck, scripted solution)
 demo_site/          static laptop shop: catalog, 6 detail pages, search, sign-in, alert, CAPTCHA marker
 ```
 
@@ -41,7 +45,9 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
   `document_id` makes ids from an old page fail as stale instead of hitting a new element.
 - (ADR 0003) One decision per turn; invalid answers are recorded failed steps, provider errors
   end the run; the loop (not the model) stops on CAPTCHA pages and human-required action
-  results; `finish` is a claim until goal verification exists.
+  results; `finish` is a claim.
+- (ADR 0004) Goal checks are literal facts written in advance; the page the model finished on is
+  verified; the verdict is separate from the run status (`goal_met` vs `succeeded`).
 
 ## Milestones
 
@@ -54,16 +60,17 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 5 | Browser action abstraction | Done (click, fill, select, check/uncheck, scroll, submit, press, navigate, back) |
 | 6 | Goal and task planning | Partial (per-step decisions via DecisionModel; no explicit up-front plan; no LLM provider) |
 | 7 | Action execution loop | Done (observe -> decide -> act -> record, step budget, failure limit; scripted model only) |
-| 8 | State verification | Partial (factual per-action change report; no goal-level judgement) |
+| 8 | State verification | Done for actions (change report) and goals (GoalCheck verdicts); no LLM judge for open-ended goals |
 | 9 | DOM-based interaction | Done (data-agent-id targeting with live pre-checks) |
 | 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit; no strategies) |
 | 11 | Execution traces | Partial (StepRecord history in AgentRun, dialog and page-error events; no export) |
-| 12 | Goal completion evaluation | Not started |
-| 13 | Reproducible demo scenarios | Partial (demo site exists, no scenarios yet) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0003; no Docker) |
+| 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run) |
+| 13 | Reproducible demo scenarios | Partial (3 scenarios with checks and scripted solutions; no demo entry point; no layout-change or slow-page scenarios) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0004; no Docker) |
 
-Delivery schedule position: Week 1 (Foundations, Dec 3–9). On track (agent loop was planned for
-Week 3; the missing piece for an end-to-end demo with a real model is an LLM provider).
+Delivery schedule position: Week 1 (Foundations, Dec 3–9). Ahead of plan (goal verification was
+planned for Week 4). The missing piece for an end-to-end demo with a real model is an LLM
+provider, which is blocked on a key or a local model server.
 
 ## Completed tasks
 
@@ -79,12 +86,18 @@ Week 3; the missing piece for an end-to-end demo with a real model is an LLM pro
   prompt rendering with masked values, `ScriptedDecisionModel` with context-dependent steps and
   `element_id`), `BrowserAgent` loop with `AgentRun` statuses, `max_steps` and
   `max_consecutive_failures` settings, ADR 0003.
+- 2026-12-08: `evaluation` package (`GoalCheck` with validated criteria, `verify_goal` with
+  per-criterion results, `unverifiable` for truncated pages or missing observations, strict JSON
+  equality for data), `BrowserAgent.run(..., check=...)` attaches a `GoalVerdict` (runs without a
+  finish claim are `not_met`), `AgentRun.goal_met`, `scenarios` module with three scenarios and
+  scripted solutions that read results from the page, ADR 0004.
 
 ## Remaining tasks
 
 - A real LLM provider behind `DecisionModel` (OpenAI-compatible HTTP first; needs an API key or
   a local server, neither available in this environment).
-- Goal completion verification (check `finish` against the goal and final page).
+- Feed a `not_met` verdict back to the model as a recovery step instead of ending the run.
+- A demo entry point (`python -m browser_agent.demo`) that runs the scenarios.
 - Explicit planning, recovery strategies, trace export (JSON + per-step screenshots).
 - Demo scenarios (task collection), more demo pages (changed layouts, slow pages, multi-step forms).
 - Docker setup.
@@ -104,11 +117,17 @@ Week 3; the missing piece for an end-to-end demo with a real model is an LLM pro
 - Verification lists hidden elements as "removed" unless `include_hidden` is used.
 - The loop observes with default limits (visible elements only, capped text); `include_hidden`
   and observation limits are not configurable per run yet.
-- `finish` is not verified; `AgentRun.status == "finished"` means "reported by the model".
+- `AgentRun.status == "finished"` means "reported by the model"; only `goal_met` (with a check)
+  means verified. Goal checks are literal: substrings can over-match ("1 result" is inside
+  "11 results") and free-form answers are not judged.
 - A login wall does not stop the run by itself; it relies on the model choosing `ask_human`
   (the executor still refuses to type into password fields).
 
 ## Test status
+
+2026-12-08: `pytest` 157 passed (56 real headless Chromium tests; the 9 scenario tests were also
+run 3 more times without failures); `ruff check`, `ruff format --check`, `mypy src` (strict, 25
+source files) clean. Both README examples were run and print what their comments say.
 
 2026-12-07: `pytest` 124 passed (47 real headless Chromium tests, 11 of them agent-loop runs);
 `ruff check`, `ruff format --check`, `mypy src` (strict, 22 source files) clean. Both README
@@ -129,21 +148,22 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 - ADR 0002: element-level refusals are data, timeouts/navigation failures raise.
 - ADR 0003: one decision per turn; loop-owned safety stops; step budget + consecutive-failure
   limit; `finish` is a claim.
+- ADR 0004: literal goal checks written in advance, three verdicts with failure first, verdict
+  kept apart from run status, scenarios in the package with scripted solutions.
 
 ## Recommended next tasks
 
-1. Goal completion verification: a `GoalVerifier` that checks a `finish` against the goal and the
-   final observation, so `finished` becomes `verified` / `unverified`.
-2. Trace export: write each `AgentRun` as JSON (and a screenshot per step) under the session's
-   artifacts directory.
+1. Trace export: write each `AgentRun` (steps, verdict) as JSON and a screenshot per step under
+   the session's artifacts directory.
+2. Demo entry point that runs every scenario and prints steps and verdicts.
 3. OpenAI-compatible `DecisionModel` provider (tested with a mocked transport until a key or a
-   local server is available), then demo scenarios with a scripted and a real model.
+   local server is available), then run the scenarios with it.
 
 ## Exact next step
 
-Add `browser_agent/evaluation/`: a `GoalCheck` model (expected facts: text that must appear on
-the final page, URL pattern, required keys/values in `finish.data`) and `verify_goal(run, check,
-final_observation) -> GoalVerdict` (met / not met / unverifiable, with reasons); wire it into
-`BrowserAgent.run(..., check=...)` so `AgentRun` carries the verdict, and write the first three
-demo scenarios (search by processor, filter by price and stock, open a detail page and extract
-specs) as `GoalCheck`s run with scripted models.
+Add `browser_agent/tracing/`: a `TraceWriter` that, given the session's `artifacts_dir`, creates
+one folder per run (`<timestamp>-<slug>`), saves a screenshot after every step (hook in `_Run.act`
+and at finish), and writes `run.json` with the `AgentRun` (goal, status, verdict, steps with the
+screenshot file names). Make it optional on `BrowserAgent` (`trace_dir=None` keeps today's
+behaviour), test it with one scenario in real Chromium, then build `python -m browser_agent.demo`
+on top (run all scenarios, print each verdict and where the trace was written).
