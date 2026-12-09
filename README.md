@@ -7,8 +7,9 @@ is done, pausing for a human at logins, CAPTCHAs and other access controls.
 The browser layer, page observation, the action layer and the observe → decide → act loop
 exist. There is no LLM provider yet: decisions come from a deterministic scripted model, used by
 tests and demos. A finished run can be verified against a goal check written in advance, and
-three reproducible demo scenarios use it. Recovery strategies beyond "tell the model what failed"
-are not built.
+three reproducible demo scenarios use it. Runs can be traced to disk (`run.json` plus a screenshot
+per step), and `python -m browser_agent.demo` runs every scenario with tracing. Recovery
+strategies beyond "tell the model what failed" are not built.
 
 ## What exists today
 
@@ -84,6 +85,14 @@ are not built.
 - **Demo scenarios** (`browser_agent.scenarios`): `search-by-processor`,
   `filter-by-price-and-stock` and `extract-detail-specs`, each a goal, a start page and a
   `GoalCheck`, plus a scripted solution that reads its answer from the observed page.
+- **Run traces** (`browser_agent.tracing`): `BrowserAgent(session, model, trace_dir=...)` writes
+  each run to its own folder (`<UTC start>-<goal slug>`): a PNG after every recorded step,
+  `final.png`, and `run.json` (goal, start URL, model name, status, answer and data, verdict with
+  per-criterion results, steps with their screenshot file names). `run.trace_dir` says where.
+  A screenshot that fails is recorded as `screenshot: null` with the error, and the run goes on.
+  The text of a `fill` aimed at a masked field (or refused as sensitive input) is written as
+  `********`. Without `trace_dir` nothing is written.
+- **Demo entry point** (`python -m browser_agent.demo`): see [Demo and traces](#demo-and-traces).
 - **Demo site** (`demo_site/`): a small static laptop shop: catalog, six detail pages, a working
   client-side search form, a sign-in page, a page that opens an alert on load (and a confirm on
   click), and a page with a CAPTCHA marker. `browser_agent.demo_server.DemoServer` serves it on
@@ -92,15 +101,15 @@ are not built.
 Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/0001-architecture-and-observation-model.md),
 [docs/adr/0002-action-layer.md](docs/adr/0002-action-layer.md),
 [docs/adr/0003-decision-model-and-agent-loop.md](docs/adr/0003-decision-model-and-agent-loop.md),
-[docs/adr/0004-goal-verification.md](docs/adr/0004-goal-verification.md).
+[docs/adr/0004-goal-verification.md](docs/adr/0004-goal-verification.md),
+[docs/adr/0005-run-traces.md](docs/adr/0005-run-traces.md).
 
 ## Planned (not built yet)
 
 - LLM providers behind `DecisionModel` (an OpenAI-compatible HTTP provider first).
 - Feeding a `not_met` verdict back to the model so it can keep working instead of ending.
-- A demo entry point that runs the scenarios and prints their verdicts.
 - Explicit planning (task decomposition before acting) and recovery strategies.
-- Trace export (JSON per run, screenshots per step).
+- A trace viewer (traces are files only: `run.json` and PNGs).
 - More demo-site scenarios (changed layouts, slow pages, multi-step forms).
 
 ## Setup
@@ -128,10 +137,82 @@ Run from the repository root:
 .venv\Scripts\python -m ruff format --check .
 .venv\Scripts\python -m mypy src
 .venv\Scripts\python -m browser_agent.demo_server --port 8765   # browse the demo site
+.venv\Scripts\python -m browser_agent.demo --trace-dir traces   # run the scenarios, traced
 ```
 
 Tests marked `browser` launch headless Chromium against the local demo server only; no test
 visits an external website.
+
+## Demo and traces
+
+`python -m browser_agent.demo` starts the local demo site, runs every scenario with its scripted
+solution in headless Chromium (one browser session), traces each run under `--trace-dir`
+(default `traces/`, git-ignored) and prints the goal, steps, run status, verdict and trace
+folder. The exit code is 0 when every goal check is met, 1 otherwise. `--headed` shows the
+browser; other settings come from `BROWSER_AGENT_*` / `.env`. The decisions are scripted
+(`ScriptedDecisionModel`), not made by an LLM: the demo shows the loop, verification and traces,
+not model quality.
+
+```powershell
+.venv\Scripts\python -m browser_agent.demo --trace-dir C:\tmp\traces
+```
+
+Output of a real run (2026-12-09):
+
+```text
+Scripted demo: each scenario is solved by ScriptedDecisionModel, a fixed replay of steps, not an LLM.
+Demo site: http://127.0.0.1:49644/
+Traces:    C:\tmp\traces
+
+[1/3] search-by-processor
+  goal:    Find the laptops with an AMD Ryzen processor and report how many there are.
+  steps:   3
+  status:  finished
+  verdict: met (all 6 criteria passed)
+  answer:  2 matching laptop(s): Lumen 13, Lumen 15 Studio
+  trace:   C:\tmp\traces\20261209T081922Z-find-the-laptops-with-an-amd-ryzen
+
+[2/3] filter-by-price-and-stock
+  goal:    Find the laptops that cost at most $1,000 and are in stock.
+  steps:   4
+  status:  finished
+  verdict: met (all 5 criteria passed)
+  answer:  1 matching laptop(s): Aero 14
+  trace:   C:\tmp\traces\20261209T081922Z-find-the-laptops-that-cost-at-most-1-000
+
+[3/3] extract-detail-specs
+  goal:    Open the Terra 14 Rugged product page and report its processor, memory and weight.
+  steps:   2
+  status:  finished
+  verdict: met (all 6 criteria passed)
+  answer:  Terra 14 Rugged: processor Intel Core i5-1345U, memory 16 GB, weight 2.2 kg
+  trace:   C:\tmp\traces\20261209T081922Z-open-the-terra-14-rugged-product-page
+
+3 of 3 scenario goal checks met.
+```
+
+Each trace folder holds `step-001.png` ... `step-NNN.png`, `final.png` and `run.json`. A step in
+`run.json` is the agent's `StepRecord` plus its screenshot:
+
+```json
+{
+  "index": 1,
+  "decision": {
+    "kind": "act",
+    "action": { "kind": "fill", "agent_id": "e4", "text": "Ryzen" },
+    "reason": "enter 'Ryzen' in Keywords"
+  },
+  "changes": ["Value of e4 searchbox 'Keywords' changed from '' to 'Ryzen'"],
+  "error": null,
+  "url": "http://127.0.0.1:49644/search.html",
+  "screenshot": "step-001.png",
+  "screenshot_error": null
+}
+```
+
+The step's `result` (the full `ActionResult`) is left out above.
+`RunTrace.model_validate_json(...)` reads a `run.json` back. The trace format is described in
+[docs/adr/0005-run-traces.md](docs/adr/0005-run-traces.md).
 
 ## Example
 
@@ -256,7 +337,9 @@ src/browser_agent/
   decision/            Decision models, DecisionModel protocol, prompt rendering, scripted model
   agent/               BrowserAgent loop and AgentRun
   evaluation/          GoalCheck, verify_goal, GoalVerdict
+  tracing/             TraceWriter, run.json models (RunTrace, TracedStep), masking
   scenarios.py         demo scenarios with goal checks and scripted solutions
+  demo.py              python -m browser_agent.demo: all scenarios, traced
 demo_site/             static demo shop
 tests/unit/            no browser
 tests/integration/     real headless Chromium (marker: browser)

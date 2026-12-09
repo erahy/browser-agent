@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-08 (session 4)
+Last updated: 2026-12-09 (session 5)
 
 ## Objective
 
@@ -29,7 +29,10 @@ src/browser_agent/
                     optional GoalVerdict
   evaluation/       GoalCheck (url regex, page texts, answer texts, exact finish.data values),
                     verify_goal -> GoalVerdict (met / not_met / unverifiable, per criterion)
+  tracing/          TraceWriter: per-run folder <UTC start>-<goal slug>, step-NNN.png after
+                    every recorded step, final.png, run.json (RunTrace / TracedStep)
   scenarios.py      3 demo scenarios (goal, start page, GoalCheck, scripted solution)
+  demo.py           python -m browser_agent.demo: all scenarios, scripted, traced, exit 0/1
 demo_site/          static laptop shop: catalog, 6 detail pages, search, sign-in, alert, CAPTCHA marker
 ```
 
@@ -48,6 +51,8 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
   results; `finish` is a claim.
 - (ADR 0004) Goal checks are literal facts written in advance; the page the model finished on is
   verified; the verdict is separate from the run status (`goal_met` vs `succeeded`).
+- (ADR 0005) Traces are opt-in (`trace_dir`), pydantic dumps of the agent's own models, never end
+  a run on a screenshot failure, and mask `fill` text aimed at masked or refused fields.
 
 ## Milestones
 
@@ -63,10 +68,10 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 8 | State verification | Done for actions (change report) and goals (GoalCheck verdicts); no LLM judge for open-ended goals |
 | 9 | DOM-based interaction | Done (data-agent-id targeting with live pre-checks) |
 | 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit; no strategies) |
-| 11 | Execution traces | Partial (StepRecord history in AgentRun, dialog and page-error events; no export) |
+| 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run) |
-| 13 | Reproducible demo scenarios | Partial (3 scenarios with checks and scripted solutions; no demo entry point; no layout-change or slow-page scenarios) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0004; no Docker) |
+| 13 | Reproducible demo scenarios | Partial (3 scenarios with checks and scripted solutions, `python -m browser_agent.demo`; no layout-change or slow-page scenarios) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0005; no Docker) |
 
 Delivery schedule position: Week 1 (Foundations, Dec 3–9). Ahead of plan (goal verification was
 planned for Week 4). The missing piece for an end-to-end demo with a real model is an LLM
@@ -91,18 +96,26 @@ provider, which is blocked on a key or a local model server.
   equality for data), `BrowserAgent.run(..., check=...)` attaches a `GoalVerdict` (runs without a
   finish claim are `not_met`), `AgentRun.goal_met`, `scenarios` module with three scenarios and
   scripted solutions that read results from the page, ADR 0004.
+- 2026-12-09: `tracing` package (`TraceWriter`, `RunTraceRecorder`, `RunTrace`/`TracedStep`,
+  Windows-safe bounded slugs, collision suffixes, screenshot failures recorded, sensitive `fill`
+  text masked), `BrowserAgent(trace_dir=...)` and `AgentRun.trace_dir`, `python -m
+  browser_agent.demo` (all scenarios, scripted, traced, exit 0/1), README demo section with real
+  output, ADR 0005.
 
 ## Remaining tasks
 
 - A real LLM provider behind `DecisionModel` (OpenAI-compatible HTTP first; needs an API key or
   a local server, neither available in this environment).
 - Feed a `not_met` verdict back to the model as a recovery step instead of ending the run.
-- A demo entry point (`python -m browser_agent.demo`) that runs the scenarios.
-- Explicit planning, recovery strategies, trace export (JSON + per-step screenshots).
+- Explicit planning, recovery strategies, a trace viewer.
 - Demo scenarios (task collection), more demo pages (changed layouts, slow pages, multi-step forms).
 - Docker setup.
 
 ## Known bugs and limitations
+
+- `AgentRun.steps` keeps the raw text of a `fill` the executor refused as sensitive input; only
+  the trace masks it. A run that raises an unexpected exception leaves step screenshots but no
+  `run.json`. Traced `duration_ms` includes screenshot time.
 
 - Observation covers the main frame only; iframes are checked only for CAPTCHA markers;
   shadow DOM is not traversed.
@@ -124,6 +137,10 @@ provider, which is blocked on a key or a local model server.
   (the executor still refuses to type into password fields).
 
 ## Test status
+
+2026-12-09: `pytest` 178 passed (60 real headless Chromium tests, 4 of them tracing/demo);
+`ruff check`, `ruff format --check`, `mypy src` (strict, 28 source files) clean;
+`python -m browser_agent.demo` exits 0 with 3 of 3 goal checks met.
 
 2026-12-08: `pytest` 157 passed (56 real headless Chromium tests; the 9 scenario tests were also
 run 3 more times without failures); `ruff check`, `ruff format --check`, `mypy src` (strict, 25
@@ -153,17 +170,16 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Recommended next tasks
 
-1. Trace export: write each `AgentRun` (steps, verdict) as JSON and a screenshot per step under
-   the session's artifacts directory.
-2. Demo entry point that runs every scenario and prints steps and verdicts.
-3. OpenAI-compatible `DecisionModel` provider (tested with a mocked transport until a key or a
-   local server is available), then run the scenarios with it.
+1. OpenAI-compatible `DecisionModel` provider (tested with a mocked transport until a key or a
+   local server is available), then run the scenarios with it through the demo entry point.
+2. Feed a `not_met` verdict back to the model as a recovery step.
+3. More demo-site scenarios (changed layouts, slow pages, multi-step forms).
 
 ## Exact next step
 
-Add `browser_agent/tracing/`: a `TraceWriter` that, given the session's `artifacts_dir`, creates
-one folder per run (`<timestamp>-<slug>`), saves a screenshot after every step (hook in `_Run.act`
-and at finish), and writes `run.json` with the `AgentRun` (goal, status, verdict, steps with the
-screenshot file names). Make it optional on `BrowserAgent` (`trace_dir=None` keeps today's
-behaviour), test it with one scenario in real Chromium, then build `python -m browser_agent.demo`
-on top (run all scenarios, print each verdict and where the trace was written).
+Add `browser_agent/decision/openai_compat.py`: a `DecisionModel` that sends `SYSTEM_PROMPT` +
+`render_context(ctx)` to an OpenAI-compatible `/chat/completions` endpoint (base URL, model and
+optional key from `BROWSER_AGENT_*` settings; per the user's 2026-12-09 decision, local Ollama at
+`http://localhost:11434/v1` is the target for real runs and needs no key), asks for JSON matching `decision_json_schema()`, and turns the reply into a
+`Decision` with `parse_decision`. Test it with a mocked HTTP transport, then add `--model` to
+`python -m browser_agent.demo` so the scenarios can run with it.

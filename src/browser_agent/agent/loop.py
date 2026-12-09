@@ -21,11 +21,16 @@ action timeout. Failures that need a person (CAPTCHA, sensitive input) stop the 
 :class:`GoalCheck`, the claim and the page the model finished on are checked against it and the
 run carries a :class:`GoalVerdict`; a run that ends without a claim gets a ``not_met`` verdict.
 The verdict does not change the run's status: ``finished`` still means "the model said so".
+
+With ``trace_dir``, every run is also written to disk by :mod:`browser_agent.tracing`: a
+screenshot after each recorded step and at the end, and ``run.json``. Without it nothing is
+written.
 """
 
 import logging
 import time
-from typing import Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -45,6 +50,9 @@ from browser_agent.errors import BrowserAgentError
 from browser_agent.evaluation.goal import GoalCheck, GoalVerdict, verify_goal
 from browser_agent.observation.models import PageObservation
 from browser_agent.observation.observer import observe_page
+
+if TYPE_CHECKING:
+    from browser_agent.tracing.writer import RunTraceRecorder, TraceWriter
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +82,9 @@ class AgentRun(BaseModel):
     verdict: GoalVerdict | None = Field(
         default=None, description="Goal verification result; None when no check was given."
     )
+    trace_dir: Path | None = Field(
+        default=None, description="Folder the run's trace was written to; None without tracing."
+    )
 
     @property
     def succeeded(self) -> bool:
@@ -90,6 +101,8 @@ class BrowserAgent:
     """Runs goals in one :class:`BrowserSession` with one :class:`DecisionModel`.
 
     Limits come from the session's settings (``max_steps``, ``max_consecutive_failures``).
+    With ``trace_dir``, each run is traced into its own folder under it (see
+    :mod:`browser_agent.tracing`) and :attr:`AgentRun.trace_dir` says where.
     """
 
     def __init__(
@@ -98,10 +111,17 @@ class BrowserAgent:
         model: DecisionModel,
         *,
         executor: ActionExecutor | None = None,
+        trace_dir: Path | None = None,
     ) -> None:
         self._session = session
         self._model = model
         self._executor = ActionExecutor(session) if executor is None else executor
+        self._tracer: TraceWriter | None = None
+        if trace_dir is not None:
+            # Imported here because tracing builds on AgentRun, defined in this module.
+            from browser_agent.tracing.writer import TraceWriter as Writer
+
+            self._tracer = Writer(trace_dir)
 
     async def run(
         self, goal: str, *, start_url: str | None = None, check: GoalCheck | None = None
@@ -110,16 +130,34 @@ class BrowserAgent:
         goal = goal.strip()
         if not goal:
             raise ValueError("goal must not be empty")
-        return await _Run(self, goal, check).execute(start_url)
+        if self._tracer is None:
+            return await _Run(self, goal, check, None).execute(start_url)
+        session = self._session
+        recorder = self._tracer.begin(
+            goal,
+            start_url=start_url,
+            model=self._model.name,
+            screenshot=lambda path: session.page.screenshot(path=path),
+        )
+        run = await _Run(self, goal, check, recorder).execute(start_url)
+        await recorder.finish(run)
+        return run.model_copy(update={"trace_dir": recorder.folder})
 
 
 class _Run:
     """State of one run; kept separate so a :class:`BrowserAgent` can run several goals."""
 
-    def __init__(self, agent: BrowserAgent, goal: str, check: GoalCheck | None) -> None:
+    def __init__(
+        self,
+        agent: BrowserAgent,
+        goal: str,
+        check: GoalCheck | None,
+        recorder: "RunTraceRecorder | None",
+    ) -> None:
         self.agent = agent
         self.goal = goal
         self.check = check
+        self.recorder = recorder
         settings = agent._session.settings
         self.max_steps = settings.max_steps
         self.max_failures = settings.max_consecutive_failures
@@ -153,7 +191,9 @@ class _Run:
             try:
                 decision = await self.agent._model.decide(context)
             except InvalidDecisionError as error:
-                self.record(StepRecord(index=index, error=str(error), url=observation.url))
+                await self.record(
+                    StepRecord(index=index, error=str(error), url=observation.url), observation
+                )
             except Exception as error:
                 logger.exception("decision model %s failed", self.agent._model.name)
                 return self.finish(
@@ -163,7 +203,10 @@ class _Run:
                 )
             else:
                 if isinstance(decision, FinishDecision):
-                    self.record(StepRecord(index=index, decision=decision, url=observation.url))
+                    await self.record(
+                        StepRecord(index=index, decision=decision, url=observation.url),
+                        observation,
+                    )
                     verdict = None
                     if self.check is not None:
                         verdict = verify_goal(
@@ -181,7 +224,10 @@ class _Run:
                         verdict=verdict,
                     )
                 if isinstance(decision, AskHumanDecision):
-                    self.record(StepRecord(index=index, decision=decision, url=observation.url))
+                    await self.record(
+                        StepRecord(index=index, decision=decision, url=observation.url),
+                        observation,
+                    )
                     return self.finish("needs_human", decision.reason, url=observation.url)
                 next_observation = await self.act(index, decision, observation)
                 if next_observation is None:
@@ -219,13 +265,14 @@ class _Run:
             outcome = await self.agent._executor.perform(decision.action, observation)
         except BrowserAgentError as error:
             # Timeouts and navigation errors raise; the page may still be usable, so look again.
-            self.record(
+            await self.record(
                 StepRecord(
                     index=index,
                     decision=decision,
                     error=f"{type(error).__name__}: {error}",
                     url=session.page.url,
-                )
+                ),
+                observation,
             )
             try:
                 return await observe_page(session.page)
@@ -233,7 +280,7 @@ class _Run:
                 logger.exception("observation after a failed action failed")
                 return None
         result = outcome.result
-        self.record(
+        await self.record(
             StepRecord(
                 index=index,
                 decision=decision,
@@ -243,11 +290,13 @@ class _Run:
                 if result.error is None
                 else f"{result.error.kind}: {result.error.message}",
                 url=outcome.observation.url,
-            )
+            ),
+            observation,
         )
         return outcome.observation
 
-    def record(self, step: StepRecord) -> None:
+    async def record(self, step: StepRecord, observed: PageObservation) -> None:
+        """Keep ``step``; ``observed`` is the page the decision was made on."""
         self.steps.append(step)
         self.failures_in_a_row = self.failures_in_a_row + 1 if step.failed else 0
         decision: Decision | None = step.decision
@@ -258,6 +307,8 @@ class _Run:
             logger.warning("step %d (%s) failed: %s", step.index, what, step.error)
         else:
             logger.info("step %d (%s) on %s", step.index, what, step.url)
+        if self.recorder is not None:
+            await self.recorder.record_step(step, observed)
 
     def finish(
         self,

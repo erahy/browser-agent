@@ -1,0 +1,129 @@
+"""Run traces from real runs: headless Chromium, the local demo site, scripted models.
+
+The decision models are ScriptedDecisionModel (deterministic replay, not an LLM).
+"""
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from browser_agent import demo
+from browser_agent.actions import FillAction
+from browser_agent.agent import BrowserAgent
+from browser_agent.browser import BrowserSession
+from browser_agent.config import BrowserSettings
+from browser_agent.decision import ActDecision, ScriptedDecisionModel, element_id
+from browser_agent.demo_server import DemoServer
+from browser_agent.scenarios import SCENARIOS, SEARCH_BY_PROCESSOR
+from browser_agent.tracing import FINAL_SCREENSHOT, MASK, RUN_FILE, RunTrace
+
+pytestmark = pytest.mark.browser
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def png_files(folder: Path) -> list[str]:
+    names = sorted(path.name for path in folder.glob("*.png"))
+    for name in names:
+        assert (folder / name).read_bytes().startswith(PNG_SIGNATURE), name
+    return names
+
+
+async def test_scenario_run_writes_run_json_and_a_png_per_step(
+    settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    model = ScriptedDecisionModel(SEARCH_BY_PROCESSOR.scripted_solution())
+    async with BrowserSession(settings) as session:
+        run = await BrowserAgent(session, model, trace_dir=tmp_path / "traces").run(
+            SEARCH_BY_PROCESSOR.goal,
+            start_url=demo_server.url(SEARCH_BY_PROCESSOR.start_path),
+            check=SEARCH_BY_PROCESSOR.check,
+        )
+
+    assert run.goal_met
+    assert run.trace_dir is not None
+    assert run.trace_dir.parent == tmp_path / "traces"
+    assert run.trace_dir.name.endswith("-find-the-laptops-with-an-amd-ryzen")
+    trace = RunTrace.model_validate_json((run.trace_dir / RUN_FILE).read_text(encoding="utf-8"))
+    assert trace.goal == run.goal
+    assert trace.start_url == demo_server.url("search.html")
+    assert trace.status == "finished"
+    assert trace.verdict == run.verdict
+    assert len(trace.steps) == len(run.steps) == 3
+    assert [step.screenshot for step in trace.steps] == [
+        "step-001.png",
+        "step-002.png",
+        "step-003.png",
+    ]
+    assert trace.final_screenshot == FINAL_SCREENSHOT
+    assert png_files(run.trace_dir) == [
+        FINAL_SCREENSHOT,
+        "step-001.png",
+        "step-002.png",
+        "step-003.png",
+    ]
+
+
+async def test_without_trace_dir_nothing_is_written(
+    settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    model = ScriptedDecisionModel(SEARCH_BY_PROCESSOR.scripted_solution())
+    async with BrowserSession(settings) as session:
+        run = await BrowserAgent(session, model).run(
+            SEARCH_BY_PROCESSOR.goal, start_url=demo_server.url(SEARCH_BY_PROCESSOR.start_path)
+        )
+    assert run.status == "finished"
+    assert run.trace_dir is None
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
+
+
+async def test_a_refused_password_fill_stays_masked_in_the_trace(
+    settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    secret = "correct-horse-battery"
+    model = ScriptedDecisionModel(
+        [
+            lambda ctx: ActDecision(
+                action=FillAction(agent_id=element_id(ctx, label="Password"), text=secret),
+                reason="sign in",
+            )
+        ]
+    )
+    async with BrowserSession(settings) as session:
+        run = await BrowserAgent(session, model, trace_dir=tmp_path).run(
+            "Sign in to my account", start_url=demo_server.url("account.html")
+        )
+
+    assert run.status == "needs_human"
+    assert run.trace_dir is not None
+    raw = (run.trace_dir / RUN_FILE).read_text(encoding="utf-8")
+    assert secret not in raw
+    step = json.loads(raw)["steps"][0]
+    assert step["decision"]["action"]["text"] == MASK
+    assert step["result"]["error"]["kind"] == "sensitive_input_blocked"
+    assert png_files(run.trace_dir) == [FINAL_SCREENSHOT, "step-001.png"]
+
+
+def test_demo_runs_every_scenario_and_reports_where_traces_are(
+    demo_server: DemoServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exit_code = demo.main(["--trace-dir", str(tmp_path), "--site", str(demo_server.root)])
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "ScriptedDecisionModel" in output
+    assert "not an LLM" in output
+    assert f"{len(SCENARIOS)} of {len(SCENARIOS)} scenario goal checks met." in output
+    folders = sorted(path for path in tmp_path.iterdir() if path.is_dir())
+    assert len(folders) == len(SCENARIOS)
+    for scenario in SCENARIOS:
+        assert f"  goal:    {scenario.goal}" in output
+    for folder in folders:
+        assert f"  trace:   {folder}" in output
+        trace = RunTrace.model_validate_json((folder / RUN_FILE).read_text(encoding="utf-8"))
+        assert trace.verdict is not None
+        assert trace.verdict.status == "met"
+        assert len(png_files(folder)) == len(trace.steps) + 1
+        assert f"  steps:   {len(trace.steps)}" in output
