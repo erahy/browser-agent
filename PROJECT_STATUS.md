@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-09 (session 5)
+Last updated: 2026-12-10 (session 6)
 
 ## Objective
 
@@ -23,6 +23,7 @@ src/browser_agent/
                     pre-checks, navigation tracking), ActionResult, verify_action()
   decision/         Decision (act / finish / ask_human), DecisionContext, StepRecord,
                     DecisionModel protocol, parse_decision, prompt rendering,
+                    openai_compat.py (OpenAI-compatible /chat/completions DecisionModel),
                     ScriptedDecisionModel + element_id (deterministic, not an LLM)
   agent/            BrowserAgent.run(goal, start_url): observe -> decide -> perform -> record,
                     step budget, consecutive-failure limit, CAPTCHA hand-off; AgentRun with an
@@ -32,7 +33,8 @@ src/browser_agent/
   tracing/          TraceWriter: per-run folder <UTC start>-<goal slug>, step-NNN.png after
                     every recorded step, final.png, run.json (RunTrace / TracedStep)
   scenarios.py      3 demo scenarios (goal, start page, GoalCheck, scripted solution)
-  demo.py           python -m browser_agent.demo: all scenarios, scripted, traced, exit 0/1
+  demo.py           python -m browser_agent.demo [--model scripted|openai_compat]: all
+                    scenarios, traced, exit 0/1 (2 = model server not usable)
 demo_site/          static laptop shop: catalog, 6 detail pages, search, sign-in, alert, CAPTCHA marker
 ```
 
@@ -63,7 +65,7 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 3 | Playwright integration | Done |
 | 4 | Page observation | Done (main frame only) |
 | 5 | Browser action abstraction | Done (click, fill, select, check/uncheck, scroll, submit, press, navigate, back) |
-| 6 | Goal and task planning | Partial (per-step decisions via DecisionModel; no explicit up-front plan; no LLM provider) |
+| 6 | Goal and task planning | Partial (per-step decisions via DecisionModel; no explicit up-front plan; OpenAI-compatible provider in code, not run live) |
 | 7 | Action execution loop | Done (observe -> decide -> act -> record, step budget, failure limit; scripted model only) |
 | 8 | State verification | Done for actions (change report) and goals (GoalCheck verdicts); no LLM judge for open-ended goals |
 | 9 | DOM-based interaction | Done (data-agent-id targeting with live pre-checks) |
@@ -71,11 +73,12 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run) |
 | 13 | Reproducible demo scenarios | Partial (3 scenarios with checks and scripted solutions, `python -m browser_agent.demo`; no layout-change or slow-page scenarios) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0005; no Docker) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0006; no Docker) |
 
-Delivery schedule position: Week 1 (Foundations, Dec 3–9). Ahead of plan (goal verification was
-planned for Week 4). The missing piece for an end-to-end demo with a real model is an LLM
-provider, which is blocked on a key or a local model server.
+Delivery schedule position: Week 2 (Core functionality, Dec 10–16). Ahead of plan (goal
+verification was planned for Week 4). The OpenAI-compatible provider exists and drives a real
+scenario over a mocked server; a live end-to-end run is blocked on a local model server (Ollama)
+or a key.
 
 ## Completed tasks
 
@@ -102,10 +105,17 @@ provider, which is blocked on a key or a local model server.
   browser_agent.demo` (all scenarios, scripted, traced, exit 0/1), README demo section with real
   output, ADR 0005.
 
+- 2026-12-10: `OpenAICompatibleDecisionModel` (`decision/openai_compat.py`): SYSTEM_PROMPT +
+  rendered context to `/chat/completions`, `response_format` json_schema / json_object / none,
+  fence stripping, invalid answers as `InvalidDecisionError`, bounded backoff on 429/5xx/transport
+  errors, typed provider errors in `errors.py`; `LLMSettings` (`BROWSER_AGENT_LLM_*`); demo
+  `--model openai_compat` with a `/models` pre-check that exits 2 with a clear message; 43 unit
+  tests over `httpx.MockTransport` and 2 headless-Chromium loop tests driven by a mock server;
+  ADR 0006.
+
 ## Remaining tasks
 
-- A real LLM provider behind `DecisionModel` (OpenAI-compatible HTTP first; needs an API key or
-  a local server, neither available in this environment).
+- A live run of the scenarios with a real model (Ollama not installed here, no API key).
 - Feed a `not_met` verdict back to the model as a recovery step instead of ending the run.
 - Explicit planning, recovery strategies, a trace viewer.
 - Demo scenarios (task collection), more demo pages (changed layouts, slow pages, multi-step forms).
@@ -133,10 +143,21 @@ provider, which is blocked on a key or a local model server.
 - `AgentRun.status == "finished"` means "reported by the model"; only `goal_met` (with a check)
   means verified. Goal checks are literal: substrings can over-match ("1 result" is inside
   "11 results") and free-form answers are not judged.
+- The OpenAI-compatible provider has never talked to a live server; whether Ollama/vLLM accept the
+  decision schema in `json_schema` mode, and how a local model does on the scenarios, is unknown.
+  In `json_schema` mode the schema is not repeated in the prompt.
+- The demo's `/models` pre-check rejects a model the server does not list; there is no skip flag.
+- A provider error mid-run still prints a traceback through the loop's error logging; only the
+  unreachable-at-start case has the clean exit-2 message.
 - A login wall does not stop the run by itself; it relies on the model choosing `ask_human`
   (the executor still refuses to type into password fields).
 
 ## Test status
+
+2026-12-10: `pytest` 223 passed (62 real headless Chromium tests, 2 of them driving a scenario
+through the OpenAI-compatible provider over a mock server); `ruff check`, `ruff format --check`,
+`mypy src` (strict, 29 source files) clean; `python -m browser_agent.demo` exits 0 with 3 of 3
+goal checks met; `--model openai_compat` without a server exits 2 with a clear message.
 
 2026-12-09: `pytest` 178 passed (60 real headless Chromium tests, 4 of them tracing/demo);
 `ruff check`, `ruff format --check`, `mypy src` (strict, 28 source files) clean;
@@ -167,19 +188,21 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
   limit; `finish` is a claim.
 - ADR 0004: literal goal checks written in advance, three verdicts with failure first, verdict
   kept apart from run status, scenarios in the package with scripted solutions.
+- ADR 0006: one OpenAI-compatible HTTP provider (local Ollama as the real-run target), text-only
+  context, configurable `response_format` without automatic fallback, invalid answers reuse
+  `InvalidDecisionError`, transport failures are typed provider errors ending the run.
 
 ## Recommended next tasks
 
-1. OpenAI-compatible `DecisionModel` provider (tested with a mocked transport until a key or a
-   local server is available), then run the scenarios with it through the demo entry point.
-2. Feed a `not_met` verdict back to the model as a recovery step.
-3. More demo-site scenarios (changed layouts, slow pages, multi-step forms).
+1. Feed a `not_met` verdict back to the model as a recovery step (bounded), instead of ending the
+   run when the model's `finish` claim fails the goal check.
+2. More demo-site scenarios (changed layouts, slow pages, multi-step forms) to exercise recovery.
+3. A live run of the scenarios with Ollama once it is installed with a model pulled.
 
 ## Exact next step
 
-Add `browser_agent/decision/openai_compat.py`: a `DecisionModel` that sends `SYSTEM_PROMPT` +
-`render_context(ctx)` to an OpenAI-compatible `/chat/completions` endpoint (base URL, model and
-optional key from `BROWSER_AGENT_*` settings; per the user's 2026-12-09 decision, local Ollama at
-`http://localhost:11434/v1` is the target for real runs and needs no key), asks for JSON matching `decision_json_schema()`, and turns the reply into a
-`Decision` with `parse_decision`. Test it with a mocked HTTP transport, then add `--model` to
-`python -m browser_agent.demo` so the scenarios can run with it.
+In `BrowserAgent.run(check=...)`, when the model finishes and `verify_goal` returns `not_met`,
+record the verdict as a failed step (listing the unmet criteria) and continue the loop, bounded by
+a new `max_goal_retries` setting (default 1), so the model can recover; end with the final verdict
+when the budget is spent. Add a demo-site scenario whose scripted solution finishes too early once
+and then recovers, and cover the bound with tests.

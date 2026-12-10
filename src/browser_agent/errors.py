@@ -173,3 +173,50 @@ class ActionNavigationError(ActionError):
 
 class ActionExecutionError(ActionError):
     """Playwright failed in a way the executor does not map to a more specific error."""
+
+
+class DecisionProviderError(BrowserAgentError):
+    """A decision model provider (a model server) could not produce an answer.
+
+    The agent loop ends the run with ``model_error`` on these. An answer that arrives but is not
+    a valid decision is :class:`~browser_agent.decision.models.InvalidDecisionError` instead,
+    which the loop records as a failed step and shows to the model.
+    """
+
+
+class ProviderConfigError(DecisionProviderError):
+    """The provider is not configured well enough to send a request (no model name...)."""
+
+
+class ProviderUnavailableError(DecisionProviderError):
+    """The server could not be reached (refused connection, DNS, timeout), after any retries."""
+
+    def __init__(self, url: str, reason: str, *, attempts: int) -> None:
+        tries = f" after {attempts} attempts" if attempts > 1 else ""
+        super().__init__(f"could not reach {url}{tries}: {reason}")
+        self.url = url
+        self.reason = reason
+        self.attempts = attempts
+
+
+class ProviderHTTPError(DecisionProviderError):
+    """The server answered with an HTTP error status.
+
+    429 and 5xx are retried first (``retryable``); other statuses are raised at once.
+    """
+
+    def __init__(self, url: str, status_code: int, detail: str, *, attempts: int) -> None:
+        tries = f" after {attempts} attempts" if attempts > 1 else ""
+        super().__init__(f"{url} answered HTTP {status_code}{tries}: {detail}")
+        self.url = url
+        self.status_code = status_code
+        self.detail = detail
+        self.attempts = attempts
+
+    @property
+    def retryable(self) -> bool:
+        return self.status_code == 429 or self.status_code >= 500
+
+
+class ProviderResponseError(DecisionProviderError):
+    """The server answered 2xx, but not with a chat-completions response."""

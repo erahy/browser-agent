@@ -1,7 +1,8 @@
 from pathlib import Path
+from typing import Literal
 
 from playwright.async_api import ViewportSize
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,3 +36,44 @@ class BrowserSettings(BaseSettings):
     @property
     def viewport(self) -> ViewportSize:
         return {"width": self.viewport_width, "height": self.viewport_height}
+
+
+ResponseFormatMode = Literal["json_schema", "json_object", "none"]
+"""How a chat-completions request asks for JSON: ``json_schema`` sends the decision schema in
+``response_format``, ``json_object`` asks for any JSON object, ``none`` sends no
+``response_format`` and relies on the prompt."""
+
+
+class LLMSettings(BaseSettings):
+    """OpenAI-compatible model server settings, read from ``BROWSER_AGENT_LLM_*`` or ``.env``.
+
+    The defaults point at a local Ollama server, which needs no API key. ``api_key`` is a
+    ``SecretStr``: it is masked in ``repr`` and only ever sent as the ``Authorization`` header.
+    Empty variables count as unset, so ``BROWSER_AGENT_LLM_API_KEY=`` means "no key".
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="BROWSER_AGENT_LLM_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+        frozen=True,
+        validate_default=True,
+    )
+
+    base_url: str = Field(
+        default="http://localhost:11434/v1",
+        pattern=r"^https?://\S+$",
+        description="API root; requests go to <base_url>/chat/completions.",
+    )
+    model: str | None = Field(
+        default=None, min_length=1, description="Model name as the server knows it."
+    )
+    api_key: SecretStr | None = None
+    timeout_s: float = Field(default=120.0, gt=0, le=600, description="Per HTTP request.")
+    max_retries: int = Field(
+        default=2, ge=0, le=10, description="Retries after a 429, a 5xx or a transport error."
+    )
+    temperature: float = Field(default=0.0, ge=0, le=2)
+    response_format: ResponseFormatMode = "json_schema"

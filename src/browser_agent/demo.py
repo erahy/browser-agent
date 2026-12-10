@@ -1,26 +1,42 @@
-"""Run every demo scenario with its scripted solution and write a trace for each run.
+"""Run every demo scenario and write a trace for each run.
 
-``python -m browser_agent.demo [--trace-dir traces]`` starts the local demo site, runs each
-scenario in :mod:`browser_agent.scenarios` in headless Chromium and prints the goal, the number of
-steps, the run status, the goal verdict and the trace folder. The decisions come from
-:class:`ScriptedDecisionModel`, a deterministic replay, not a language model. The exit code is 0
-when every goal check is met and 1 otherwise.
+``python -m browser_agent.demo [--trace-dir traces] [--model scripted|openai_compat]`` starts the
+local demo site, runs each scenario in :mod:`browser_agent.scenarios` in headless Chromium and
+prints the goal, the number of steps, the run status, the goal verdict and the trace folder.
+
+By default the decisions come from :class:`ScriptedDecisionModel`, a deterministic replay, not a
+language model. With ``--model openai_compat`` they come from an OpenAI-compatible server
+configured with ``BROWSER_AGENT_LLM_*`` (a local Ollama by default); the server is checked once
+before any browser starts. The exit code is 0 when every goal check is met, 1 otherwise, and 2
+when the model server is not configured or cannot be reached.
 """
 
 import argparse
 import asyncio
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
+
+from pydantic import ValidationError
 
 from browser_agent.agent.loop import AgentRun, BrowserAgent
 from browser_agent.browser.session import BrowserSession
-from browser_agent.config import BrowserSettings
+from browser_agent.config import BrowserSettings, LLMSettings
+from browser_agent.decision.base import DecisionModel
+from browser_agent.decision.openai_compat import OpenAICompatDecisionModel
 from browser_agent.decision.scripted import ScriptedDecisionModel
 from browser_agent.demo_server import DEFAULT_ROOT, DemoServer
+from browser_agent.errors import DecisionProviderError
 from browser_agent.scenarios import SCENARIOS, Scenario
 
 DEFAULT_TRACE_DIR = Path("traces")
+MODEL_CHOICES = ("scripted", "openai_compat")
+
+type ModelFactory = Callable[[Scenario], DecisionModel]
+
+
+def scripted_model(scenario: Scenario) -> DecisionModel:
+    return ScriptedDecisionModel(scenario.scripted_solution(), name="scripted")
 
 
 async def run_scenarios(
@@ -29,13 +45,16 @@ async def run_scenarios(
     server: DemoServer,
     trace_dir: Path,
     settings: BrowserSettings | None = None,
+    model_for: ModelFactory = scripted_model,
 ) -> list[AgentRun]:
-    """Run each scenario's scripted solution in one browser session, traced under ``trace_dir``."""
+    """Run each scenario in one browser session, traced under ``trace_dir``.
+
+    ``model_for`` gives the decision model for a scenario; by default its scripted solution.
+    """
     runs: list[AgentRun] = []
     async with BrowserSession(settings) as session:
         for scenario in scenarios:
-            model = ScriptedDecisionModel(scenario.scripted_solution(), name="scripted")
-            agent = BrowserAgent(session, model, trace_dir=trace_dir)
+            agent = BrowserAgent(session, model_for(scenario), trace_dir=trace_dir)
             runs.append(
                 await agent.run(
                     scenario.goal,
@@ -44,6 +63,30 @@ async def run_scenarios(
                 )
             )
     return runs
+
+
+async def run_scenarios_with_provider(
+    provider: OpenAICompatDecisionModel,
+    scenarios: Sequence[Scenario],
+    *,
+    server: DemoServer,
+    trace_dir: Path,
+    settings: BrowserSettings | None = None,
+) -> list[AgentRun]:
+    """Check the model server once, then run every scenario with ``provider``; close it after.
+
+    Raises:
+        DecisionProviderError: the server cannot be reached, refuses the key or lacks the model.
+    """
+    async with provider:
+        await provider.check_server()
+        return await run_scenarios(
+            scenarios,
+            server=server,
+            trace_dir=trace_dir,
+            settings=settings,
+            model_for=lambda _scenario: provider,
+        )
 
 
 def format_run(position: str, scenario: Scenario, run: AgentRun) -> str:
@@ -64,7 +107,15 @@ def format_run(position: str, scenario: Scenario, run: AgentRun) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m browser_agent.demo",
-        description="Run the demo scenarios with their scripted solutions (not an LLM).",
+        description="Run the demo scenarios with their scripted solutions (not an LLM) or with "
+        "an OpenAI-compatible model server.",
+    )
+    parser.add_argument(
+        "--model",
+        choices=MODEL_CHOICES,
+        default="scripted",
+        help="who decides: the scenarios' scripted solutions (default) or an OpenAI-compatible "
+        "server set with BROWSER_AGENT_LLM_* (default http://localhost:11434/v1, Ollama)",
     )
     parser.add_argument(
         "--trace-dir",
@@ -87,16 +138,44 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FileNotFoundError as error:
         parser.error(str(error))
 
-    print(
-        "Scripted demo: each scenario is solved by ScriptedDecisionModel, "
-        "a fixed replay of steps, not an LLM.",
-    )
+    provider: OpenAICompatDecisionModel | None = None
+    if args.model == "openai_compat":
+        try:
+            provider = OpenAICompatDecisionModel.from_settings(LLMSettings())
+        except (DecisionProviderError, ValidationError) as error:
+            print(f"error: model server settings: {error}", file=sys.stderr)
+            return 2
+        print(
+            f"Model demo: decisions come from {provider.name} at {provider.base_url} "
+            "(OpenAI-compatible server). Results depend on the model.",
+        )
+    else:
+        print(
+            "Scripted demo: each scenario is solved by ScriptedDecisionModel, "
+            "a fixed replay of steps, not an LLM.",
+        )
     with server:
         print(f"Demo site: {server.base_url}/")
         print(f"Traces:    {trace_dir}")
-        runs = asyncio.run(
-            run_scenarios(SCENARIOS, server=server, trace_dir=trace_dir, settings=settings)
-        )
+        if provider is None:
+            runs = asyncio.run(
+                run_scenarios(SCENARIOS, server=server, trace_dir=trace_dir, settings=settings)
+            )
+        else:
+            try:
+                runs = asyncio.run(
+                    run_scenarios_with_provider(
+                        provider, SCENARIOS, server=server, trace_dir=trace_dir, settings=settings
+                    )
+                )
+            except DecisionProviderError as error:
+                print(f"error: model server not usable: {error}", file=sys.stderr)
+                print(
+                    "Start the server (for Ollama: `ollama serve` and `ollama pull <model>`) or "
+                    "set BROWSER_AGENT_LLM_BASE_URL / BROWSER_AGENT_LLM_MODEL.",
+                    file=sys.stderr,
+                )
+                return 2
 
     for number, (scenario, run) in enumerate(zip(SCENARIOS, runs, strict=True), start=1):
         print()

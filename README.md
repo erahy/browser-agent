@@ -5,8 +5,9 @@ task, plan it, and drive a real browser through observe → act → verify → r
 is done, pausing for a human at logins, CAPTCHAs and other access controls.
 
 The browser layer, page observation, the action layer and the observe → decide → act loop
-exist. There is no LLM provider yet: decisions come from a deterministic scripted model, used by
-tests and demos. A finished run can be verified against a goal check written in advance, and
+exist. Decisions come from a deterministic scripted model (tests and the default demo) or from
+an OpenAI-compatible chat-completions server such as a local Ollama (see
+[Using a real model](#using-a-real-model); not yet run against a live server). A finished run can be verified against a goal check written in advance, and
 three reproducible demo scenarios use it. Runs can be traced to disk (`run.json` plus a screenshot
 per step), and `python -m browser_agent.demo` runs every scenario with tracing. Recovery
 strategies beyond "tell the model what failed" are not built.
@@ -15,7 +16,8 @@ strategies beyond "tell the model what failed" are not built.
 
 - **Configuration** (`browser_agent.config.BrowserSettings`): headless mode, viewport, navigation
   and action timeouts, artifacts directory. Read from `BROWSER_AGENT_*` environment variables or
-  a `.env` file, validated by pydantic-settings. See `.env.example`.
+  a `.env` file, validated by pydantic-settings. See `.env.example`. Model server settings are
+  `browser_agent.config.LLMSettings` (`BROWSER_AGENT_LLM_*`).
 - **Browser session** (`browser_agent.browser.BrowserSession`): async context manager that
   launches Chromium with one context and page, applies the viewport and default timeouts, and
   always closes, even when the body raises.
@@ -65,6 +67,8 @@ strategies beyond "tell the model what failed" are not built.
   `ScriptedDecisionModel` replays a fixed script; it is not a language model. Script steps can be
   functions of the context, so they can look elements up by name (`element_id(ctx,
   name="Keywords")`) the way a model reads ids from the observation.
+  `OpenAICompatDecisionModel` sends the same prompt to an OpenAI-compatible
+  `/chat/completions` endpoint (see [Using a real model](#using-a-real-model)).
 - **Agent loop** (`browser_agent.agent.BrowserAgent`): `run(goal, start_url=...)` observes the
   page, asks the model for a decision, performs it through `ActionExecutor.perform`, feeds the
   new observation and the step history back, and repeats. Every step is recorded as a
@@ -102,11 +106,13 @@ Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/000
 [docs/adr/0002-action-layer.md](docs/adr/0002-action-layer.md),
 [docs/adr/0003-decision-model-and-agent-loop.md](docs/adr/0003-decision-model-and-agent-loop.md),
 [docs/adr/0004-goal-verification.md](docs/adr/0004-goal-verification.md),
-[docs/adr/0005-run-traces.md](docs/adr/0005-run-traces.md).
+[docs/adr/0005-run-traces.md](docs/adr/0005-run-traces.md),
+[docs/adr/0006-openai-compatible-provider.md](docs/adr/0006-openai-compatible-provider.md).
 
 ## Planned (not built yet)
 
-- LLM providers behind `DecisionModel` (an OpenAI-compatible HTTP provider first).
+- A verified live run with a real model (the OpenAI-compatible provider is tested only against
+  a mocked HTTP transport so far), and providers with native APIs.
 - Feeding a `not_met` verdict back to the model so it can keep working instead of ending.
 - Explicit planning (task decomposition before acting) and recovery strategies.
 - A trace viewer (traces are files only: `run.json` and PNGs).
@@ -138,6 +144,7 @@ Run from the repository root:
 .venv\Scripts\python -m mypy src
 .venv\Scripts\python -m browser_agent.demo_server --port 8765   # browse the demo site
 .venv\Scripts\python -m browser_agent.demo --trace-dir traces   # run the scenarios, traced
+.venv\Scripts\python -m browser_agent.demo --model openai_compat  # same, decided by a model server
 ```
 
 Tests marked `browser` launch headless Chromium against the local demo server only; no test
@@ -213,6 +220,67 @@ Each trace folder holds `step-001.png` ... `step-NNN.png`, `final.png` and `run.
 The step's `result` (the full `ActionResult`) is left out above.
 `RunTrace.model_validate_json(...)` reads a `run.json` back. The trace format is described in
 [docs/adr/0005-run-traces.md](docs/adr/0005-run-traces.md).
+
+## Using a real model
+
+`OpenAICompatDecisionModel` (`browser_agent.decision.openai_compat`) implements `DecisionModel`
+over any OpenAI-compatible `POST <base_url>/chat/completions` endpoint. Each decision is one
+request: `SYSTEM_PROMPT` as the system message, `render_context(ctx)` as the user message (text
+only; no screenshots are sent) and a `response_format` asking for JSON that matches
+`decision_json_schema()`. The reply is unwrapped from a Markdown code fence if it has one,
+decoded and validated with `parse_decision`.
+
+- An answer that is not JSON or not a valid decision raises `InvalidDecisionError`: the loop
+  records a failed step, shows the error to the model and continues.
+- 429, 5xx, timeouts and refused connections are retried with exponential backoff (or the
+  server's `Retry-After` seconds, capped at 30 s), then raise `ProviderHTTPError` /
+  `ProviderUnavailableError`. Other HTTP errors (400, 401, 404...) raise `ProviderHTTPError` at
+  once. These end the run with `model_error`.
+- The API key is optional, sent only as `Authorization: Bearer ...`, and masked in `repr`,
+  logs and error messages.
+
+Settings (environment or `.env`; see `.env.example`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BROWSER_AGENT_LLM_BASE_URL` | `http://localhost:11434/v1` | API root (Ollama's OpenAI-compatible API) |
+| `BROWSER_AGENT_LLM_MODEL` | (none, required) | model name as the server knows it |
+| `BROWSER_AGENT_LLM_API_KEY` | (none) | bearer token; leave empty for Ollama |
+| `BROWSER_AGENT_LLM_TIMEOUT_S` | `120` | per HTTP request |
+| `BROWSER_AGENT_LLM_MAX_RETRIES` | `2` | retries after 429 / 5xx / transport errors |
+| `BROWSER_AGENT_LLM_TEMPERATURE` | `0` | sampling temperature |
+| `BROWSER_AGENT_LLM_RESPONSE_FORMAT` | `json_schema` | `json_schema` (schema sent to the server), `json_object` or `none` (schema put in the system prompt instead) |
+
+With a local Ollama:
+
+```powershell
+ollama pull qwen2.5:7b          # any model you like; the name below must match
+ollama serve                    # if it is not already running
+$env:BROWSER_AGENT_LLM_MODEL = "qwen2.5:7b"
+.venv\Scripts\python -m browser_agent.demo --model openai_compat --trace-dir traces
+```
+
+The demo first asks the server for its model list (`GET <base_url>/models`). If the server cannot
+be reached, refuses the key, or lists its models without the configured one, it prints the
+reason and exits with code 2 before starting a browser. `--model scripted` (the default) needs no
+server. If your server rejects `response_format` with `json_schema`, try
+`BROWSER_AGENT_LLM_RESPONSE_FORMAT=json_object` or `none`.
+
+From code:
+
+```python
+from browser_agent.agent import BrowserAgent
+from browser_agent.config import LLMSettings
+from browser_agent.decision import OpenAICompatDecisionModel
+
+async with OpenAICompatDecisionModel.from_settings(LLMSettings()) as model:
+    run = await BrowserAgent(session, model).run(goal, start_url=url, check=check)
+```
+
+**Not verified live.** There is no Ollama server and no API key on the machine this was built
+on, so the provider has only been tested against `httpx.MockTransport` (unit tests, plus a real
+headless-Chromium scenario driven by scripted chat-completion replies). How well a given model
+solves the scenarios is unknown.
 
 ## Example
 
@@ -334,12 +402,13 @@ src/browser_agent/
   browser/             session lifecycle, navigation results, events
   observation/         observe.js (runs in the page), models, observe_page()
   actions/             action models, ActionExecutor, target.js (runs in the page), verify
-  decision/            Decision models, DecisionModel protocol, prompt rendering, scripted model
+  decision/            Decision models, DecisionModel protocol, prompt rendering, scripted model,
+                       OpenAI-compatible HTTP provider
   agent/               BrowserAgent loop and AgentRun
   evaluation/          GoalCheck, verify_goal, GoalVerdict
   tracing/             TraceWriter, run.json models (RunTrace, TracedStep), masking
   scenarios.py         demo scenarios with goal checks and scripted solutions
-  demo.py              python -m browser_agent.demo: all scenarios, traced
+  demo.py              python -m browser_agent.demo: all scenarios, traced, scripted or model
 demo_site/             static demo shop
 tests/unit/            no browser
 tests/integration/     real headless Chromium (marker: browser)

@@ -11,6 +11,7 @@ from browser_agent.decision.models import (
     decision_json_schema,
     parse_decision,
 )
+from browser_agent.decision.openai_compat import OpenAICompatDecisionModel, strip_code_fence
 from browser_agent.decision.prompt import (
     SYSTEM_PROMPT,
     render_context,
@@ -35,6 +36,7 @@ __all__ = [
     "DecisionModel",
     "FinishDecision",
     "InvalidDecisionError",
+    "OpenAICompatDecisionModel",
     "ScriptExhaustedError",
     "ScriptedDecisionModel",
     "ScriptedStep",
@@ -46,4 +48,5 @@ __all__ = [
     "render_element",
     "render_observation",
     "render_step",
+    "strip_code_fence",
 ]
