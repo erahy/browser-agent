@@ -17,6 +17,7 @@ from browser_agent.decision import (
 from browser_agent.demo_server import DemoServer
 from browser_agent.scenarios import (
     EXTRACT_DETAIL_SPECS,
+    PRICE_FROM_PRODUCT_PAGE,
     SCENARIOS,
     SEARCH_BY_PROCESSOR,
     Scenario,
@@ -52,7 +53,7 @@ async def test_scripted_solution_meets_the_goal(
     assert run.verdict is not None
     assert run.verdict.status == "met", run.verdict.reason
     assert run.goal_met
-    assert all(step.failed is False for step in run.steps)
+    assert all(not step.failed or step.rejected_finish for step in run.steps)
 
 
 async def test_search_result_is_read_from_the_page(
@@ -76,8 +77,10 @@ async def test_a_wrong_finish_claim_is_not_met(
     settings: BrowserSettings, demo_server: DemoServer
 ) -> None:
     # Claims success straight away on the unfiltered search page, which lists all 6 laptops.
+    # With no goal retries the first claim is final.
     wrong = FinishDecision(answer="3 Ryzen laptops", data={"count": 3})
-    run = await run_scenario(settings, demo_server, SEARCH_BY_PROCESSOR, [wrong])
+    no_retries = settings.model_copy(update={"max_goal_retries": 0})
+    run = await run_scenario(no_retries, demo_server, SEARCH_BY_PROCESSOR, [wrong])
 
     assert run.status == "finished", "the model's claim is still recorded as finished"
     assert run.verdict is not None
@@ -128,3 +131,57 @@ async def test_runs_without_a_check_have_no_verdict(
     assert run.status == "finished"
     assert run.verdict is None
     assert not run.goal_met
+
+
+async def test_a_rejected_claim_is_followed_by_a_verified_answer(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    run = await run_scenario(settings, demo_server, PRICE_FROM_PRODUCT_PAGE)
+
+    assert run.goal_met
+    assert run.answer == "The Aero 16 Pro costs $1,349."
+    assert run.data == {"model": "Aero 16 Pro", "price": "$1,349"}
+    assert run.final_url == demo_server.url("laptops/aero-16-pro.html")
+    rejected, click, accepted = run.steps
+    assert run.rejected_finishes == (rejected,)
+    assert rejected.url == demo_server.url("index.html")
+    assert rejected.goal_check is not None
+    assert [
+        (c.criterion, c.detail) for c in rejected.goal_check.criteria if c.status != "passed"
+    ] == [
+        (
+            r"url matches //laptops/aero-16-pro\.html$/",
+            f"final url is {demo_server.url('index.html')}",
+        ),
+        ("answer mentions '$1,349'", "not found in the answer"),
+        ("data['price'] == '$1,349'", "got '$1,499'"),
+    ]
+    assert click.result is not None
+    assert click.result.navigated
+    assert accepted.goal_check == run.verdict
+
+
+async def test_without_goal_retries_the_early_claim_is_final(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    no_retries = settings.model_copy(update={"max_goal_retries": 0})
+    run = await run_scenario(no_retries, demo_server, PRICE_FROM_PRODUCT_PAGE)
+
+    assert run.status == "finished"
+    assert run.answer == "The Aero 16 Pro costs $1,499."
+    assert run.verdict is not None
+    assert run.verdict.status == "not_met"
+    assert len(run.steps) == 1
+    assert run.rejected_finishes == ()
+
+
+async def test_a_wrong_claim_can_be_recovered_in_another_scenario(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    wrong = FinishDecision(answer="3 Ryzen laptops", data={"count": 3})
+    steps = [wrong, *SEARCH_BY_PROCESSOR.scripted_solution()]
+    run = await run_scenario(settings, demo_server, SEARCH_BY_PROCESSOR, steps)
+
+    assert run.goal_met
+    assert len(run.steps) == 4
+    assert [step.rejected_finish for step in run.steps] == [True, False, False, False]

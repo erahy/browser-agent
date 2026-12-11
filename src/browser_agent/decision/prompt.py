@@ -2,11 +2,19 @@
 
 The rendering is compact (one line per element) and deterministic, so prompts can be compared in
 tests and token use stays predictable. Masked values are never shown, only marked as masked.
+
+When the goal check rejected a ``finish`` claim, the context gets a section saying so, with the
+feedback of each unmet criterion: what went wrong, never the expected value.
 """
 
 import json
 
-from browser_agent.decision.models import ActDecision, DecisionContext, StepRecord
+from browser_agent.decision.models import (
+    ActDecision,
+    DecisionContext,
+    FinishDecision,
+    StepRecord,
+)
 from browser_agent.observation.models import InteractiveElement, PageObservation
 
 SYSTEM_PROMPT = """\
@@ -84,6 +92,9 @@ def render_step(step: StepRecord) -> str:
     elif isinstance(decision, ActDecision):
         action = decision.action.model_dump(mode="json", exclude_none=True)
         head = f"{json.dumps(action, sort_keys=True)} ({decision.reason})"
+    elif isinstance(decision, FinishDecision):
+        claim = {"answer": decision.answer, "data": decision.data}
+        head = f"finish {json.dumps(claim, sort_keys=True)}"
     else:
         head = decision.kind
     lines = [f"{step.index}. {head}"]
@@ -95,13 +106,27 @@ def render_step(step: StepRecord) -> str:
     return "\n".join(lines)
 
 
+def render_rejection(step: StepRecord) -> str:
+    """Why the goal check rejected the finish claim of ``step``, without the expected values."""
+    lines = [f"Your finish claim at step {step.index} was rejected: the goal is not met yet."]
+    if step.goal_check is not None:
+        problems = [c.feedback for c in step.goal_check.criteria if c.status != "passed"]
+        # Several criteria of one kind can give the same sentence; say it once.
+        lines += [f"- {problem}" for problem in dict.fromkeys(problems) if problem]
+    lines.append(
+        "Keep working on the goal and finish again once the current page shows the result."
+    )
+    return "\n".join(lines)
+
+
 def render_context(context: DecisionContext, *, history_steps: int = DEFAULT_HISTORY_STEPS) -> str:
-    """The user message for one decision: goal, recent steps and the current page."""
+    """The user message for one decision: goal, recent steps, a rejected claim, the page."""
     recent = context.history[-history_steps:] if history_steps > 0 else ()
     omitted = len(context.history) - len(recent)
     history = [render_step(step) for step in recent]
     if omitted:
         history.insert(0, f"({omitted} earlier step(s) omitted)")
+    rejected = context.rejected_finish
     return "\n".join(
         [
             f"Goal: {context.goal}",
@@ -109,6 +134,7 @@ def render_context(context: DecisionContext, *, history_steps: int = DEFAULT_HIS
             "",
             "Steps so far:",
             *(history or ["(none)"]),
+            *([] if rejected is None else ["", render_rejection(rejected)]),
             "",
             "Current page:",
             render_observation(context.observation),

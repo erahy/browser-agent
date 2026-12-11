@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, Valid
 
 from browser_agent.actions.models import Action, ActionResult
 from browser_agent.errors import BrowserAgentError
+from browser_agent.evaluation.goal import GoalVerdict
 from browser_agent.observation.models import PageObservation
 
 Reason = Annotated[str, Field(min_length=1, max_length=1_000)]
@@ -105,13 +106,24 @@ class StepRecord(BaseModel):
     )
     error: str | None = Field(
         default=None,
-        description="Invalid answer, refused action or browser error; None if the step worked.",
+        description="Invalid answer, refused action, browser error or rejected finish claim; "
+        "None if the step worked.",
     )
     url: str = Field(description="Page URL after the step.")
+    goal_check: GoalVerdict | None = Field(
+        default=None,
+        description="Goal check of a finish claim, with every criterion's expected and observed "
+        "value; set on finish steps of runs given a GoalCheck.",
+    )
 
     @property
     def failed(self) -> bool:
         return self.error is not None
+
+    @property
+    def rejected_finish(self) -> bool:
+        """A finish claim that failed the goal check and was sent back to the model."""
+        return isinstance(self.decision, FinishDecision) and self.failed
 
 
 class DecisionContext(BaseModel):
@@ -129,3 +141,11 @@ class DecisionContext(BaseModel):
     def steps_left(self) -> int:
         """Steps still allowed, including the one being decided."""
         return self.max_steps - self.step + 1
+
+    @property
+    def rejected_finish(self) -> StepRecord | None:
+        """The latest finish claim in the history that the goal check rejected, if any."""
+        for step in reversed(self.history):
+            if step.rejected_finish:
+                return step
+        return None

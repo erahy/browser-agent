@@ -16,7 +16,7 @@ from browser_agent.browser import BrowserSession
 from browser_agent.config import BrowserSettings
 from browser_agent.decision import ActDecision, ScriptedDecisionModel, element_id
 from browser_agent.demo_server import DemoServer
-from browser_agent.scenarios import SCENARIOS, SEARCH_BY_PROCESSOR
+from browser_agent.scenarios import PRICE_FROM_PRODUCT_PAGE, SCENARIOS, SEARCH_BY_PROCESSOR
 from browser_agent.tracing import FINAL_SCREENSHOT, MASK, RUN_FILE, RunTrace
 
 pytestmark = pytest.mark.browser
@@ -127,3 +127,34 @@ def test_demo_runs_every_scenario_and_reports_where_traces_are(
         assert trace.verdict.status == "met"
         assert len(png_files(folder)) == len(trace.steps) + 1
         assert f"  steps:   {len(trace.steps)}" in output
+    assert "  rejected claim at step 1: The Aero 16 Pro costs $1,499." in output
+    assert "    failed: data['price'] == '$1,349' (got '$1,499')" in output
+
+
+async def test_a_rejected_claim_and_the_retry_are_in_run_json(
+    settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    scenario = PRICE_FROM_PRODUCT_PAGE
+    model = ScriptedDecisionModel(scenario.scripted_solution())
+    async with BrowserSession(settings) as session:
+        run = await BrowserAgent(session, model, trace_dir=tmp_path).run(
+            scenario.goal, start_url=demo_server.url(scenario.start_path), check=scenario.check
+        )
+
+    assert run.goal_met
+    assert run.trace_dir is not None
+    trace = RunTrace.model_validate_json((run.trace_dir / RUN_FILE).read_text(encoding="utf-8"))
+    assert [step.rejected_finish for step in trace.steps] == [True, False, False]
+    rejected = trace.steps[0]
+    assert rejected.goal_check is not None
+    assert rejected.goal_check.status == "not_met"
+    assert rejected.screenshot == "step-001.png"
+    assert trace.steps[2].goal_check == trace.verdict
+    assert trace.verdict is not None
+    assert trace.verdict.status == "met"
+    assert png_files(run.trace_dir) == [
+        FINAL_SCREENSHOT,
+        "step-001.png",
+        "step-002.png",
+        "step-003.png",
+    ]

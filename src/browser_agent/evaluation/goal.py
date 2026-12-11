@@ -13,6 +13,10 @@ and the page the model saw when it finished, and returns a :class:`GoalVerdict`:
 The checks are deliberately literal (regex on the URL, case- and whitespace-insensitive
 substrings, exact JSON equality on data). They verify facts a task author wrote down in advance;
 they do not judge free-form answers.
+
+Each failed or unverifiable criterion also carries ``feedback``: what went wrong, phrased without
+the expected value, so it can be shown to the model after a rejected claim without handing it the
+answer key (see ``docs/adr/0007-goal-verdict-recovery.md``).
 """
 
 import re
@@ -68,7 +72,12 @@ class CriterionResult(BaseModel):
 
     criterion: str = Field(description="What was checked, e.g. \"page shows '2 results'\".")
     status: CriterionStatus
-    detail: str
+    detail: str = Field(description='What was observed, e.g. "got 3".')
+    feedback: str = Field(
+        default="",
+        description="For a failed or unverifiable criterion: what went wrong, without the "
+        "expected value, so it can be shown to the decision model.",
+    )
 
 
 class GoalVerdict(BaseModel):
@@ -108,7 +117,13 @@ def verify_goal(
         elif re.search(check.url_pattern, observation.url):
             results.append(_passed(criterion, observation.url))
         else:
-            results.append(_failed(criterion, f"final url is {observation.url}"))
+            results.append(
+                _failed(
+                    criterion,
+                    f"final url is {observation.url}",
+                    f"the final page ({observation.url}) is not the page the goal needs",
+                )
+            )
 
     for expected in check.page_text:
         criterion = f"page shows {expected!r}"
@@ -118,26 +133,50 @@ def verify_goal(
             results.append(_passed(criterion, "found on the final page"))
         elif observation.text_truncated:
             results.append(
-                _unverifiable(criterion, "not in the observed text, which was truncated")
+                _unverifiable(
+                    criterion,
+                    "not in the observed text, which was truncated",
+                    "a text the goal needs is not in the observed part of the final page",
+                )
             )
         else:
-            results.append(_failed(criterion, "not found on the final page"))
+            results.append(
+                _failed(
+                    criterion,
+                    "not found on the final page",
+                    "the final page does not show a text the goal needs",
+                )
+            )
 
     for expected in check.answer_text:
         criterion = f"answer mentions {expected!r}"
         if _contains(answer, expected):
             results.append(_passed(criterion, "found in the answer"))
         else:
-            results.append(_failed(criterion, "not found in the answer"))
+            results.append(
+                _failed(
+                    criterion,
+                    "not found in the answer",
+                    "the answer does not mention a fact the goal needs",
+                )
+            )
 
     for key, expected_value in check.data.items():
         criterion = f"data[{key!r}] == {expected_value!r}"
         if key not in data:
-            results.append(_failed(criterion, "key missing from the finish data"))
+            results.append(
+                _failed(criterion, "key missing from the finish data", f"data has no {key!r} value")
+            )
         elif _json_equal(data[key], expected_value):
             results.append(_passed(criterion, "value matches"))
         else:
-            results.append(_failed(criterion, f"got {data[key]!r}"))
+            results.append(
+                _failed(
+                    criterion,
+                    f"got {data[key]!r}",
+                    f"data[{key!r}] has a wrong value: got {data[key]!r}",
+                )
+            )
 
     failed = [r for r in results if r.status == "failed"]
     unverifiable = [r for r in results if r.status == "unverifiable"]
@@ -183,9 +222,11 @@ def _passed(criterion: str, detail: str) -> CriterionResult:
     return CriterionResult(criterion=criterion, status="passed", detail=detail)
 
 
-def _failed(criterion: str, detail: str) -> CriterionResult:
-    return CriterionResult(criterion=criterion, status="failed", detail=detail)
+def _failed(criterion: str, detail: str, feedback: str) -> CriterionResult:
+    return CriterionResult(criterion=criterion, status="failed", detail=detail, feedback=feedback)
 
 
-def _unverifiable(criterion: str, detail: str) -> CriterionResult:
-    return CriterionResult(criterion=criterion, status="unverifiable", detail=detail)
+def _unverifiable(criterion: str, detail: str, feedback: str | None = None) -> CriterionResult:
+    return CriterionResult(
+        criterion=criterion, status="unverifiable", detail=detail, feedback=feedback or detail
+    )

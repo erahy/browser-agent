@@ -139,6 +139,43 @@ class TestVerifyGoal:
         check = GoalCheck(page_text=("x",), data={"count": 5})
         assert verify(check, no_page=True).status == "not_met"
 
+    def test_feedback_says_what_failed_without_the_expected_value(self) -> None:
+        check = GoalCheck(
+            url_pattern=r"q=Intel",
+            page_text=("Aero 14", "Pico 12"),
+            answer_text=("Aero 14",),
+            data={"count": 1, "models": ["Aero 14"]},
+        )
+        verdict = verify(check, data={"count": 2})
+        assert verdict.status == "not_met"
+        assert [c.feedback for c in verdict.criteria] == [
+            f"the final page ({URL}) is not the page the goal needs",
+            "the final page does not show a text the goal needs",
+            "the final page does not show a text the goal needs",
+            "the answer does not mention a fact the goal needs",
+            "data['count'] has a wrong value: got 2",
+            "data has no 'models' value",
+        ]
+        for criterion in verdict.criteria:
+            assert "Intel" not in criterion.feedback
+            assert "Aero 14" not in criterion.feedback
+            assert "Pico 12" not in criterion.feedback
+
+    def test_passed_criteria_have_no_feedback(self) -> None:
+        verdict = verify(GoalCheck(data={"count": 2}))
+        assert verdict.met
+        assert verdict.criteria[0].feedback == ""
+
+    def test_unverifiable_criteria_explain_what_could_not_be_checked(self) -> None:
+        page = observation(text="Search laptops 2 res", text_truncated=True)
+        verdict = verify(GoalCheck(page_text=("Lumen 13",)), page=page)
+        assert verdict.criteria[0].feedback == (
+            "a text the goal needs is not in the observed part of the final page"
+        )
+        assert verify(GoalCheck(url_pattern="x"), no_page=True).criteria[0].feedback == (
+            "no final page was observed"
+        )
+
     def test_no_claim_verdict(self) -> None:
         verdict = GoalVerdict.no_claim("needs_human", "a CAPTCHA is shown")
         assert verdict.status == "not_met"
@@ -151,7 +188,7 @@ class TestVerifyGoal:
 class TestScenarios:
     def test_names_are_unique_and_looked_up(self) -> None:
         names = [s.name for s in SCENARIOS]
-        assert len(names) == len(set(names)) == 3
+        assert len(names) == len(set(names)) == 4
         assert scenario("extract-detail-specs").start_path == "index.html"
 
     def test_unknown_name_lists_the_known_ones(self) -> None:

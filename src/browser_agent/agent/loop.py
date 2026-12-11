@@ -6,8 +6,8 @@ One run:
 2. If the page shows a CAPTCHA, stop with ``needs_human`` before asking the model anything.
 3. Ask the :class:`DecisionModel` for one decision, given the goal, the history and the page.
 4. ``act``: perform the action through :class:`ActionExecutor`, which re-observes the page and
-   reports what changed; the new observation is used for the next decision. ``finish`` and
-   ``ask_human`` end the run.
+   reports what changed; the new observation is used for the next decision. ``ask_human`` ends
+   the run; so does ``finish``, unless the goal check rejects it and a retry is left (below).
 5. Record every step, failed ones included, and stop when the step budget or the
    consecutive-failure limit is reached.
 
@@ -21,6 +21,13 @@ action timeout. Failures that need a person (CAPTCHA, sensitive input) stop the 
 :class:`GoalCheck`, the claim and the page the model finished on are checked against it and the
 run carries a :class:`GoalVerdict`; a run that ends without a claim gets a ``not_met`` verdict.
 The verdict does not change the run's status: ``finished`` still means "the model said so".
+
+A claim that is ``not_met`` does not have to end the run. While ``max_goal_retries`` allows it
+and the run could take another step, the claim is recorded as a failed step (with the verdict in
+:attr:`StepRecord.goal_check`), shown to the model in the next context, and the loop goes on. A
+rejected claim counts toward the consecutive-failure limit like any failed step. ``unverifiable``
+claims are never sent back: nothing failed, so there is nothing for the model to fix. See
+``docs/adr/0007-goal-verdict-recovery.md``.
 
 With ``trace_dir``, every run is also written to disk by :mod:`browser_agent.tracing`: a
 screenshot after each recorded step and at the end, and ``run.json``. Without it nothing is
@@ -96,11 +103,17 @@ class AgentRun(BaseModel):
         """A goal check was given and every criterion passed."""
         return self.verdict is not None and self.verdict.met
 
+    @property
+    def rejected_finishes(self) -> tuple[StepRecord, ...]:
+        """Finish claims the goal check rejected and sent back to the model, in order."""
+        return tuple(step for step in self.steps if step.rejected_finish)
+
 
 class BrowserAgent:
     """Runs goals in one :class:`BrowserSession` with one :class:`DecisionModel`.
 
-    Limits come from the session's settings (``max_steps``, ``max_consecutive_failures``).
+    Limits come from the session's settings (``max_steps``, ``max_consecutive_failures``,
+    ``max_goal_retries``).
     With ``trace_dir``, each run is traced into its own folder under it (see
     :mod:`browser_agent.tracing`) and :attr:`AgentRun.trace_dir` says where.
     """
@@ -161,8 +174,10 @@ class _Run:
         settings = agent._session.settings
         self.max_steps = settings.max_steps
         self.max_failures = settings.max_consecutive_failures
+        self.goal_retries_left = settings.max_goal_retries
         self.steps: list[StepRecord] = []
         self.failures_in_a_row = 0
+        self.last_rejected: StepRecord | None = None
         self.started = time.perf_counter()
 
     async def execute(self, start_url: str | None) -> AgentRun:
@@ -203,45 +218,29 @@ class _Run:
                 )
             else:
                 if isinstance(decision, FinishDecision):
-                    await self.record(
-                        StepRecord(index=index, decision=decision, url=observation.url),
-                        observation,
-                    )
-                    verdict = None
-                    if self.check is not None:
-                        verdict = verify_goal(
-                            self.check,
-                            answer=decision.answer,
-                            data=decision.data,
-                            observation=observation,
-                        )
-                    return self.finish(
-                        "finished",
-                        "the model reported the goal as achieved",
-                        url=observation.url,
-                        answer=decision.answer,
-                        data=decision.data,
-                        verdict=verdict,
-                    )
-                if isinstance(decision, AskHumanDecision):
+                    ended = await self.claim(index, decision, observation)
+                    if ended is not None:
+                        return ended
+                elif isinstance(decision, AskHumanDecision):
                     await self.record(
                         StepRecord(index=index, decision=decision, url=observation.url),
                         observation,
                     )
                     return self.finish("needs_human", decision.reason, url=observation.url)
-                next_observation = await self.act(index, decision, observation)
-                if next_observation is None:
-                    return self.finish(
-                        "browser_error",
-                        "the page could not be observed after a failed action",
-                        url=self.agent._session.page.url,
-                    )
-                observation = next_observation
-                last = self.steps[-1]
-                if last.result is not None and last.result.human_intervention_required:
-                    return self.finish(
-                        "needs_human", last.error or "human needed", url=observation.url
-                    )
+                else:
+                    next_observation = await self.act(index, decision, observation)
+                    if next_observation is None:
+                        return self.finish(
+                            "browser_error",
+                            "the page could not be observed after a failed action",
+                            url=self.agent._session.page.url,
+                        )
+                    observation = next_observation
+                    last = self.steps[-1]
+                    if last.result is not None and last.result.human_intervention_required:
+                        return self.finish(
+                            "needs_human", last.error or "human needed", url=observation.url
+                        )
 
             if self.failures_in_a_row >= self.max_failures:
                 return self.finish(
@@ -254,6 +253,51 @@ class _Run:
             "step_budget_exhausted",
             f"no answer within {self.max_steps} steps",
             url=observation.url,
+        )
+
+    async def claim(
+        self, index: int, decision: FinishDecision, observation: PageObservation
+    ) -> AgentRun | None:
+        """Check a finish claim; end the run, or record it as rejected and return None."""
+        verdict = None
+        if self.check is not None:
+            verdict = verify_goal(
+                self.check, answer=decision.answer, data=decision.data, observation=observation
+            )
+        if verdict is not None and self.can_retry(verdict, index):
+            self.goal_retries_left -= 1
+            unmet = sum(criterion.status != "passed" for criterion in verdict.criteria)
+            step = StepRecord(
+                index=index,
+                decision=decision,
+                error=f"finish claim rejected by the goal check: {unmet} of "
+                f"{len(verdict.criteria)} criteria not met",
+                url=observation.url,
+                goal_check=verdict,
+            )
+            await self.record(step, observation)
+            self.last_rejected = step
+            return None
+        await self.record(
+            StepRecord(index=index, decision=decision, url=observation.url, goal_check=verdict),
+            observation,
+        )
+        return self.finish(
+            "finished",
+            "the model reported the goal as achieved",
+            url=observation.url,
+            answer=decision.answer,
+            data=decision.data,
+            verdict=verdict,
+        )
+
+    def can_retry(self, verdict: GoalVerdict, index: int) -> bool:
+        """Send a failed claim back only if the run could go on after recording it."""
+        return (
+            verdict.status == "not_met"
+            and self.goal_retries_left > 0
+            and index < self.max_steps
+            and self.failures_in_a_row + 1 < self.max_failures
         )
 
     async def act(
@@ -322,7 +366,17 @@ class _Run:
     ) -> AgentRun:
         logger.info("run ended: %s (%s) after %d step(s)", status, reason, len(self.steps))
         if verdict is None and self.check is not None and status != "finished":
-            verdict = GoalVerdict.no_claim(status, reason)
+            rejected = self.last_rejected
+            if rejected is not None and rejected.goal_check is not None:
+                # Keep the per-criterion results of the last claim the check rejected.
+                verdict = rejected.goal_check.model_copy(
+                    update={
+                        "reason": f"the run ended as {status} after the finish claim at step "
+                        f"{rejected.index} was rejected: {reason}"
+                    }
+                )
+            else:
+                verdict = GoalVerdict.no_claim(status, reason)
         if verdict is not None:
             logger.info("goal verdict: %s (%s)", verdict.status, verdict.reason)
         return AgentRun(

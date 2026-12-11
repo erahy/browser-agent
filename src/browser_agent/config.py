@@ -32,6 +32,13 @@ class BrowserSettings(BaseSettings):
         description="Failed steps in a row (invalid answer, refused action, browser error) "
         "after which a run stops.",
     )
+    max_goal_retries: int = Field(
+        default=1,
+        ge=0,
+        le=10,
+        description="Finish claims per run that may fail the goal check (not_met) and be sent "
+        "back to the model to keep working; 0 ends the run on the first claim.",
+    )
 
     @property
     def viewport(self) -> ViewportSize:

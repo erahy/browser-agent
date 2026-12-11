@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-10 (session 6)
+Last updated: 2026-12-11 (session 7)
 
 ## Objective
 
@@ -69,11 +69,11 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 7 | Action execution loop | Done (observe -> decide -> act -> record, step budget, failure limit; scripted model only) |
 | 8 | State verification | Done for actions (change report) and goals (GoalCheck verdicts); no LLM judge for open-ended goals |
 | 9 | DOM-based interaction | Done (data-agent-id targeting with live pre-checks) |
-| 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit; no strategies) |
+| 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`; no strategies) |
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run) |
-| 13 | Reproducible demo scenarios | Partial (3 scenarios with checks and scripted solutions, `python -m browser_agent.demo`; no layout-change or slow-page scenarios) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0006; no Docker) |
+| 13 | Reproducible demo scenarios | Partial (4 scenarios with checks and scripted solutions, one recovering from a rejected finish; `python -m browser_agent.demo`; no layout-change or slow-page scenarios) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0007; no Docker) |
 
 Delivery schedule position: Week 2 (Core functionality, Dec 10–16). Ahead of plan (goal
 verification was planned for Week 4). The OpenAI-compatible provider exists and drives a real
@@ -105,7 +105,7 @@ or a key.
   browser_agent.demo` (all scenarios, scripted, traced, exit 0/1), README demo section with real
   output, ADR 0005.
 
-- 2026-12-10: `OpenAICompatibleDecisionModel` (`decision/openai_compat.py`): SYSTEM_PROMPT +
+- 2026-12-10: `OpenAICompatDecisionModel` (`decision/openai_compat.py`): SYSTEM_PROMPT +
   rendered context to `/chat/completions`, `response_format` json_schema / json_object / none,
   fence stripping, invalid answers as `InvalidDecisionError`, bounded backoff on 429/5xx/transport
   errors, typed provider errors in `errors.py`; `LLMSettings` (`BROWSER_AGENT_LLM_*`); demo
@@ -113,15 +113,27 @@ or a key.
   tests over `httpx.MockTransport` and 2 headless-Chromium loop tests driven by a mock server;
   ADR 0006.
 
+- 2026-12-11: goal-verdict recovery: a `not_met` verdict on a `finish` claim is recorded on the step
+  (`StepRecord.goal_check`, failed step) and fed back in the next prompt (unmet criteria with what
+  was observed, not the expected values), bounded by `max_goal_retries`
+  (`BROWSER_AGENT_MAX_GOAL_RETRIES`, default 1, 0-10); `unverifiable` is never retried; rejected
+  claims count toward the consecutive-failure limit; `AgentRun.rejected_finishes`; traces carry
+  `goal_check`. New scenario `price-from-product-page` (sale price on the product page differs from
+  the catalog list price) whose scripted solution is rejected once and recovers; demo prints
+  rejected claims. 29 new tests (5 in real Chromium), ADR 0007.
+
 ## Remaining tasks
 
 - A live run of the scenarios with a real model (Ollama not installed here, no API key).
-- Feed a `not_met` verdict back to the model as a recovery step instead of ending the run.
 - Explicit planning, recovery strategies, a trace viewer.
 - Demo scenarios (task collection), more demo pages (changed layouts, slow pages, multi-step forms).
 - Docker setup.
 
 ## Known bugs and limitations
+
+- Goal-verdict recovery is shown only with the scripted model; how a real LLM uses the rejection
+  feedback is unverified. The demo prints a stderr warning for the rejected step (the loop's
+  failed-step log).
 
 - `AgentRun.steps` keeps the raw text of a `fill` the executor refused as sensitive input; only
   the trace masks it. A run that raises an unexpected exception leaves step screenshots but no
@@ -153,6 +165,10 @@ or a key.
   (the executor still refuses to type into password fields).
 
 ## Test status
+
+2026-12-11: `pytest` 252 passed (67 real headless Chromium tests; the new scenario and trace tests
+passed 5 runs in a row); `ruff check`, `ruff format --check`, `mypy src` (strict, 29 source files)
+clean; `python -m browser_agent.demo` exits 0 with 4 of 4 goal checks met.
 
 2026-12-10: `pytest` 223 passed (62 real headless Chromium tests, 2 of them driving a scenario
 through the OpenAI-compatible provider over a mock server); `ruff check`, `ruff format --check`,
@@ -188,21 +204,24 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
   limit; `finish` is a claim.
 - ADR 0004: literal goal checks written in advance, three verdicts with failure first, verdict
   kept apart from run status, scenarios in the package with scripted solutions.
+- ADR 0007: only `not_met` is retried (never `unverifiable`); the rejection lists unmet criteria and
+  observations but not expected values; rejected claims are ordinary failed steps for the
+  consecutive-failure limit.
 - ADR 0006: one OpenAI-compatible HTTP provider (local Ollama as the real-run target), text-only
   context, configurable `response_format` without automatic fallback, invalid answers reuse
   `InvalidDecisionError`, transport failures are typed provider errors ending the run.
 
 ## Recommended next tasks
 
-1. Feed a `not_met` verdict back to the model as a recovery step (bounded), instead of ending the
-   run when the model's `finish` claim fails the goal check.
-2. More demo-site scenarios (changed layouts, slow pages, multi-step forms) to exercise recovery.
-3. A live run of the scenarios with Ollama once it is installed with a model pulled.
+1. More demo-site scenarios that exercise recovery: a changed layout (element moved after the first
+   observation), a slow page that needs a wait, and a multi-step form with validation errors.
+2. A live run of the scenarios with Ollama once it is installed with a model pulled.
+3. Explicit up-front planning (a short plan in the first decision, shown in later prompts).
 
 ## Exact next step
 
-In `BrowserAgent.run(check=...)`, when the model finishes and `verify_goal` returns `not_met`,
-record the verdict as a failed step (listing the unmet criteria) and continue the loop, bounded by
-a new `max_goal_retries` setting (default 1), so the model can recover; end with the final verdict
-when the budget is spent. Add a demo-site scenario whose scripted solution finishes too early once
-and then recovers, and cover the bound with tests.
+Add a `wait` action (bounded, for content that appears after a delay) and two demo-site pages: a
+delayed-results search (results rendered after ~1 s by a timer) and a two-step shipping form that
+shows a validation error on the first submit. Add scenarios for both whose scripted solutions hit
+the failure once (empty results / validation error) and recover, with real-Chromium tests run
+several times for flakiness.

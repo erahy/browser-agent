@@ -256,3 +256,55 @@ def test_fill_refused_as_sensitive_is_masked_even_if_the_page_did_not_mask_it() 
 def test_ordinary_fills_are_kept() -> None:
     step = fill_step("e1")
     assert mask_step(step, observation(element("e1"))) is step
+
+
+async def test_a_rejected_finish_claim_is_traced_with_its_goal_check(tmp_path: Path) -> None:
+    recorder = begin(tmp_path)
+    page = observation()
+    verdict = GoalVerdict(
+        status="not_met",
+        reason="1 of 1 criteria failed: data['count'] == 2",
+        criteria=(
+            CriterionResult(
+                criterion="data['count'] == 2",
+                status="failed",
+                detail="got 3",
+                feedback="data['count'] has a wrong value: got 3",
+            ),
+        ),
+    )
+    rejected = StepRecord(
+        index=1,
+        decision=FinishDecision(answer="3 laptops", data={"count": 3}),
+        error="finish claim rejected by the goal check: 1 of 1 criteria not met",
+        url=URL,
+        goal_check=verdict,
+    )
+    accepted = StepRecord(
+        index=2, decision=FinishDecision(answer="2 laptops"), url=URL, goal_check=verdict
+    )
+    await recorder.record_step(rejected, page)
+    await recorder.record_step(accepted, page)
+
+    trace = await recorder.finish(finished_run((rejected, accepted)))
+
+    raw = (recorder.folder / RUN_FILE).read_text(encoding="utf-8")
+    assert RunTrace.model_validate_json(raw) == trace
+    step = json.loads(raw)["steps"][0]
+    assert step["error"] == "finish claim rejected by the goal check: 1 of 1 criteria not met"
+    assert step["goal_check"]["status"] == "not_met"
+    assert step["goal_check"]["criteria"][0] == {
+        "criterion": "data['count'] == 2",
+        "status": "failed",
+        "detail": "got 3",
+        "feedback": "data['count'] has a wrong value: got 3",
+    }
+    assert trace.steps[0].rejected_finish
+    assert not trace.steps[1].rejected_finish
+
+
+def test_steps_written_before_goal_checks_existed_still_load() -> None:
+    old = {"index": 1, "decision": {"kind": "finish", "answer": "done"}, "url": URL}
+    step = StepRecord.model_validate(old)
+    assert step.goal_check is None
+    assert not step.rejected_finish

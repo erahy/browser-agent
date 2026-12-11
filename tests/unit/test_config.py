@@ -18,6 +18,7 @@ def isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "ARTIFACTS_DIR",
         "MAX_STEPS",
         "MAX_CONSECUTIVE_FAILURES",
+        "MAX_GOAL_RETRIES",
     ):
         monkeypatch.delenv(f"BROWSER_AGENT_{name}", raising=False)
 
@@ -31,6 +32,7 @@ def test_defaults() -> None:
     assert settings.artifacts_dir == Path("artifacts")
     assert settings.max_steps == 25
     assert settings.max_consecutive_failures == 3
+    assert settings.max_goal_retries == 1
 
 
 def test_reads_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -40,6 +42,7 @@ def test_reads_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BROWSER_AGENT_NAVIGATION_TIMEOUT_MS", "2500")
     monkeypatch.setenv("BROWSER_AGENT_ACTION_TIMEOUT_MS", "750")
     monkeypatch.setenv("BROWSER_AGENT_ARTIFACTS_DIR", "out/run")
+    monkeypatch.setenv("BROWSER_AGENT_MAX_GOAL_RETRIES", "0")
 
     settings = BrowserSettings()
 
@@ -48,6 +51,7 @@ def test_reads_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.navigation_timeout_ms == 2500
     assert settings.action_timeout_ms == 750
     assert settings.artifacts_dir == Path("out/run")
+    assert settings.max_goal_retries == 0
 
 
 def test_reads_dotenv_file(tmp_path: Path) -> None:
@@ -72,6 +76,8 @@ def test_ignores_unrelated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         ("max_steps", 0),
         ("max_steps", 501),
         ("max_consecutive_failures", 0),
+        ("max_goal_retries", -1),
+        ("max_goal_retries", 11),
     ],
 )
 def test_rejects_out_of_range_values(field: str, value: int) -> None:

@@ -8,14 +8,16 @@ The browser layer, page observation, the action layer and the observe → decide
 exist. Decisions come from a deterministic scripted model (tests and the default demo) or from
 an OpenAI-compatible chat-completions server such as a local Ollama (see
 [Using a real model](#using-a-real-model); not yet run against a live server). A finished run can be verified against a goal check written in advance, and
-three reproducible demo scenarios use it. Runs can be traced to disk (`run.json` plus a screenshot
-per step), and `python -m browser_agent.demo` runs every scenario with tracing. Recovery
-strategies beyond "tell the model what failed" are not built.
+four reproducible demo scenarios use it. A `finish` claim that fails the check can be sent back to
+the model (bounded by `BROWSER_AGENT_MAX_GOAL_RETRIES`) so it keeps working. Runs can be traced to
+disk (`run.json` plus a screenshot per step), and `python -m browser_agent.demo` runs every
+scenario with tracing. Recovery strategies beyond "tell the model what failed" are not built.
 
 ## What exists today
 
 - **Configuration** (`browser_agent.config.BrowserSettings`): headless mode, viewport, navigation
-  and action timeouts, artifacts directory. Read from `BROWSER_AGENT_*` environment variables or
+  and action timeouts, artifacts directory, run limits (`max_steps`, `max_consecutive_failures`,
+  `max_goal_retries`). Read from `BROWSER_AGENT_*` environment variables or
   a `.env` file, validated by pydantic-settings. See `.env.example`. Model server settings are
   `browser_agent.config.LLMSettings` (`BROWSER_AGENT_LLM_*`).
 - **Browser session** (`browser_agent.browser.BrowserSession`): async context manager that
@@ -86,20 +88,35 @@ strategies beyond "tell the model what failed" are not built.
   without a `finish` is `not_met`. The status stays `finished` either way, because it records
   what the model claimed; `run.goal_met` is the checked result. The checks are literal; they
   do not judge free-form answers.
+- **Recovery from a rejected claim**: when a `finish` claim is `not_met`, the loop records it as a
+  failed step (`StepRecord.goal_check` holds the verdict with each criterion's expected and
+  observed value), shows the model a "Your finish claim at step N was rejected" section in the
+  next prompt, and continues, up to `BROWSER_AGENT_MAX_GOAL_RETRIES` times per run (default 1;
+  0 makes the first claim final). The prompt says what failed and what was observed, never the
+  expected value, so the model cannot copy the answer key. A claim is not sent back on the last
+  allowed step or when the rejection would reach the consecutive-failure limit (rejections count
+  toward it). `unverifiable` claims are never sent back: nothing failed, so there is nothing to
+  fix. `run.rejected_finishes` lists the rejected claims; they are in `run.json` too. See
+  [docs/adr/0007-goal-verdict-recovery.md](docs/adr/0007-goal-verdict-recovery.md).
 - **Demo scenarios** (`browser_agent.scenarios`): `search-by-processor`,
-  `filter-by-price-and-stock` and `extract-detail-specs`, each a goal, a start page and a
-  `GoalCheck`, plus a scripted solution that reads its answer from the observed page.
+  `filter-by-price-and-stock`, `extract-detail-specs` and `price-from-product-page`, each a goal,
+  a start page and a `GoalCheck`, plus a scripted solution that reads its answer from the
+  observed page. The `price-from-product-page` solution first answers from the catalog (list
+  price $1,499), gets that claim rejected, then opens the product page and reports the sale price
+  ($1,349).
 - **Run traces** (`browser_agent.tracing`): `BrowserAgent(session, model, trace_dir=...)` writes
   each run to its own folder (`<UTC start>-<goal slug>`): a PNG after every recorded step,
   `final.png`, and `run.json` (goal, start URL, model name, status, answer and data, verdict with
   per-criterion results, steps with their screenshot file names). `run.trace_dir` says where.
   A screenshot that fails is recorded as `screenshot: null` with the error, and the run goes on.
   The text of a `fill` aimed at a masked field (or refused as sensitive input) is written as
-  `********`. Without `trace_dir` nothing is written.
+  `********`. A rejected `finish` claim is a step with its `goal_check`. Without `trace_dir`
+  nothing is written.
 - **Demo entry point** (`python -m browser_agent.demo`): see [Demo and traces](#demo-and-traces).
 - **Demo site** (`demo_site/`): a small static laptop shop: catalog, six detail pages, a working
   client-side search form, a sign-in page, a page that opens an alert on load (and a confirm on
-  click), and a page with a CAPTCHA marker. `browser_agent.demo_server.DemoServer` serves it on
+  click), and a page with a CAPTCHA marker. The catalog shows list prices; the Aero 16 Pro page
+  shows a sale price. `browser_agent.demo_server.DemoServer` serves it on
   an ephemeral `127.0.0.1` port from a background thread.
 
 Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/0001-architecture-and-observation-model.md),
@@ -107,13 +124,13 @@ Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/000
 [docs/adr/0003-decision-model-and-agent-loop.md](docs/adr/0003-decision-model-and-agent-loop.md),
 [docs/adr/0004-goal-verification.md](docs/adr/0004-goal-verification.md),
 [docs/adr/0005-run-traces.md](docs/adr/0005-run-traces.md),
-[docs/adr/0006-openai-compatible-provider.md](docs/adr/0006-openai-compatible-provider.md).
+[docs/adr/0006-openai-compatible-provider.md](docs/adr/0006-openai-compatible-provider.md),
+[docs/adr/0007-goal-verdict-recovery.md](docs/adr/0007-goal-verdict-recovery.md).
 
 ## Planned (not built yet)
 
 - A verified live run with a real model (the OpenAI-compatible provider is tested only against
   a mocked HTTP transport so far), and providers with native APIs.
-- Feeding a `not_met` verdict back to the model so it can keep working instead of ending.
 - Explicit planning (task decomposition before acting) and recovery strategies.
 - A trace viewer (traces are files only: `run.json` and PNGs).
 - More demo-site scenarios (changed layouts, slow pages, multi-step forms).
@@ -154,9 +171,10 @@ visits an external website.
 
 `python -m browser_agent.demo` starts the local demo site, runs every scenario with its scripted
 solution in headless Chromium (one browser session), traces each run under `--trace-dir`
-(default `traces/`, git-ignored) and prints the goal, steps, run status, verdict and trace
-folder. The exit code is 0 when every goal check is met, 1 otherwise. `--headed` shows the
-browser; other settings come from `BROWSER_AGENT_*` / `.env`. The decisions are scripted
+(default `traces/`, git-ignored) and prints the goal, steps, run status, any finish claim the
+goal check rejected (with the criteria that failed), the final verdict and the trace folder. The
+exit code is 0 when every goal check is met, 1 otherwise. `--headed` shows the browser; other
+settings come from `BROWSER_AGENT_*` / `.env`. The decisions are scripted
 (`ScriptedDecisionModel`), not made by an LLM: the demo shows the loop, verification and traces,
 not model quality.
 
@@ -164,39 +182,56 @@ not model quality.
 .venv\Scripts\python -m browser_agent.demo --trace-dir C:\tmp\traces
 ```
 
-Output of a real run (2026-12-09):
+Output of a real run (2026-12-11, stdout; the loop also logs the rejected step as a warning on
+stderr):
 
 ```text
 Scripted demo: each scenario is solved by ScriptedDecisionModel, a fixed replay of steps, not an LLM.
-Demo site: http://127.0.0.1:49644/
+Demo site: http://127.0.0.1:57359/
 Traces:    C:\tmp\traces
 
-[1/3] search-by-processor
+[1/4] search-by-processor
   goal:    Find the laptops with an AMD Ryzen processor and report how many there are.
   steps:   3
   status:  finished
   verdict: met (all 6 criteria passed)
   answer:  2 matching laptop(s): Lumen 13, Lumen 15 Studio
-  trace:   C:\tmp\traces\20261209T081922Z-find-the-laptops-with-an-amd-ryzen
+  trace:   C:\tmp\traces\20261211T082108Z-find-the-laptops-with-an-amd-ryzen
 
-[2/3] filter-by-price-and-stock
+[2/4] filter-by-price-and-stock
   goal:    Find the laptops that cost at most $1,000 and are in stock.
   steps:   4
   status:  finished
   verdict: met (all 5 criteria passed)
   answer:  1 matching laptop(s): Aero 14
-  trace:   C:\tmp\traces\20261209T081922Z-find-the-laptops-that-cost-at-most-1-000
+  trace:   C:\tmp\traces\20261211T082109Z-find-the-laptops-that-cost-at-most-1-000
 
-[3/3] extract-detail-specs
+[3/4] extract-detail-specs
   goal:    Open the Terra 14 Rugged product page and report its processor, memory and weight.
   steps:   2
   status:  finished
   verdict: met (all 6 criteria passed)
   answer:  Terra 14 Rugged: processor Intel Core i5-1345U, memory 16 GB, weight 2.2 kg
-  trace:   C:\tmp\traces\20261209T081922Z-open-the-terra-14-rugged-product-page
+  trace:   C:\tmp\traces\20261211T082109Z-open-the-terra-14-rugged-product-page
 
-3 of 3 scenario goal checks met.
+[4/4] price-from-product-page
+  goal:    Find the current price of the Aero 16 Pro, as shown on its product page.
+  steps:   3
+  status:  finished
+  rejected claim at step 1: The Aero 16 Pro costs $1,499.
+    failed: url matches //laptops/aero-16-pro\.html$/ (final url is http://127.0.0.1:57359/index.html)
+    failed: answer mentions '$1,349' (not found in the answer)
+    failed: data['price'] == '$1,349' (got '$1,499')
+  verdict: met (all 5 criteria passed)
+  answer:  The Aero 16 Pro costs $1,349.
+  trace:   C:\tmp\traces\20261211T082109Z-find-the-current-price-of-the-aero-16
+
+4 of 4 scenario goal checks met.
 ```
+
+In scenario 4 the first claim was read from the catalog, which shows list prices; the goal check
+rejected it, the model was shown which criteria failed, opened the product page and finished
+with the sale price.
 
 Each trace folder holds `step-001.png` ... `step-NNN.png`, `final.png` and `run.json`. A step in
 `run.json` is the agent's `StepRecord` plus its screenshot:
@@ -217,7 +252,8 @@ Each trace folder holds `step-001.png` ... `step-NNN.png`, `final.png` and `run.
 }
 ```
 
-The step's `result` (the full `ActionResult`) is left out above.
+The step's `result` (the full `ActionResult`) and `goal_check` (null here; set on finish steps
+of checked runs) are left out above.
 `RunTrace.model_validate_json(...)` reads a `run.json` back. The trace format is described in
 [docs/adr/0005-run-traces.md](docs/adr/0005-run-traces.md).
 

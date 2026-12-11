@@ -20,6 +20,7 @@ from browser_agent.decision import (
     render_element,
     render_observation,
 )
+from browser_agent.evaluation import GoalCheck, GoalVerdict, verify_goal
 from browser_agent.observation import InteractiveElement, PageObservation, PageSignals
 
 URL = "http://127.0.0.1:8765/search.html"
@@ -252,6 +253,77 @@ class TestRendering:
         step = StepRecord(index=1, error="element_not_found: no e999", url=URL)
         text = render_context(context(history=(step,), step=2))
         assert "1. invalid answer\n   failed: element_not_found: no e999" in text
+
+
+def rejected_claim(index: int = 1) -> StepRecord:
+    claim = FinishDecision(answer="3 Ryzen laptops", data={"count": 3})
+    check = GoalCheck(
+        url_pattern=r"q=Ryzen", page_text=("Lumen 13", "Lumen 15 Studio"), data={"count": 2}
+    )
+    verdict = verify_goal(check, answer=claim.answer, data=claim.data, observation=observation())
+    assert verdict.status == "not_met"
+    return StepRecord(
+        index=index,
+        decision=claim,
+        error="finish claim rejected by the goal check: 4 of 4 criteria not met",
+        url=URL,
+        goal_check=verdict,
+    )
+
+
+class TestRejectedFinish:
+    def test_rejected_finish_is_a_failed_finish_step(self) -> None:
+        assert rejected_claim().rejected_finish
+        accepted = StepRecord(index=1, decision=FinishDecision(answer="done"), url=URL)
+        assert not accepted.rejected_finish
+        assert not StepRecord(index=1, error="invalid decision", url=URL).rejected_finish
+
+    def test_context_points_at_the_latest_rejected_claim(self) -> None:
+        click = ActDecision(action=ClickAction(agent_id="e9"), reason="open the result")
+        history = (
+            rejected_claim(1),
+            rejected_claim(2),
+            StepRecord(index=3, decision=click, url=URL),
+        )
+        assert context(history=history, step=4).rejected_finish == history[1]
+        assert context(history=history[2:], step=4).rejected_finish is None
+
+    def test_prompt_shows_the_rejected_claim_and_why_without_expected_values(self) -> None:
+        text = render_context(context(history=(rejected_claim(),), step=2))
+
+        assert (
+            '1. finish {"answer": "3 Ryzen laptops", "data": {"count": 3}}\n'
+            "   failed: finish claim rejected by the goal check: 4 of 4 criteria not met"
+        ) in text
+        assert (
+            "Your finish claim at step 1 was rejected: the goal is not met yet.\n"
+            f"- the final page ({URL}) is not the page the goal needs\n"
+            "- the final page does not show a text the goal needs\n"
+            "- data['count'] has a wrong value: got 3\n"
+            "Keep working on the goal and finish again once the current page shows the result.\n"
+            "\nCurrent page:"
+        ) in text
+        assert "Ryzen" not in text.split("Your finish claim")[1].split("Current page:")[0]
+        assert "Lumen" not in text.split("Current page:")[0]
+        assert "== 2" not in text
+
+    def test_rejection_stays_visible_after_the_step_leaves_the_history_window(self) -> None:
+        click = ActDecision(action=ClickAction(agent_id="e9"), reason="open the result")
+        later = tuple(StepRecord(index=i, decision=click, url=URL) for i in range(2, 5))
+        text = render_context(context(history=(rejected_claim(), *later), step=5), history_steps=2)
+        assert "(2 earlier step(s) omitted)" in text
+        assert "Your finish claim at step 1 was rejected" in text
+
+    def test_no_rejection_section_without_a_rejected_claim(self) -> None:
+        assert "rejected" not in render_context(context())
+
+    def test_step_record_with_goal_check_round_trips_through_json(self) -> None:
+        step = rejected_claim()
+        restored = StepRecord.model_validate_json(step.model_dump_json())
+        assert restored == step
+        assert restored.goal_check is not None
+        assert isinstance(restored.goal_check, GoalVerdict)
+        assert restored.rejected_finish
 
 
 def test_steps_left_counts_the_step_being_decided() -> None:

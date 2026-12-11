@@ -7,7 +7,9 @@ site's fixed catalog, so they hold for any decision model.
 Each scenario also has a scripted solution: :class:`ScriptedDecisionModel` steps that reach the
 goal the way a model would, looking elements up by their accessible names and reading the result
 from the observed page. They are deterministic replays for tests and demo mode, not an LLM, and
-they show what a correct run looks like.
+they show what a correct run looks like. One of them, ``price-from-product-page``, shows a
+recovery: it first claims an answer too early, gets the claim rejected by the goal check, and
+then finishes correctly.
 """
 
 import re
@@ -16,7 +18,7 @@ from dataclasses import dataclass
 
 from browser_agent.actions.models import CheckAction, ClickAction, FillAction, SubmitAction
 from browser_agent.decision.models import ActDecision, DecisionContext, FinishDecision
-from browser_agent.decision.scripted import ScriptedStep, element_id
+from browser_agent.decision.scripted import ScriptedAnswer, ScriptedStep, element_id
 from browser_agent.evaluation.goal import GoalCheck
 
 
@@ -51,7 +53,7 @@ def _submit_search() -> ScriptedStep:
     )
 
 
-def _open_link(name: str) -> ScriptedStep:
+def _open_link(name: str) -> Callable[[DecisionContext], ActDecision]:
     return lambda ctx: ActDecision(
         action=ClickAction(agent_id=element_id(ctx, name=name, tag="a")),
         reason=f"open {name}",
@@ -90,6 +92,36 @@ def _finish_with_specs(ctx: DecisionContext) -> FinishDecision:
         + ", ".join(f"{key} {value}" for key, value in data.items()),
         data=dict(data),
     )
+
+
+def _finish_with_price(model: str) -> ScriptedStep:
+    """Report the first price shown after ``model`` on the current page.
+
+    On the catalog that is the list price in the model's row; on the product page it is the
+    current price. Reading it from the catalog is the scripted "finished too early" mistake.
+    """
+
+    def decide(ctx: DecisionContext) -> FinishDecision:
+        match = re.search(re.escape(model) + r"\b.*?(\$[\d,]+)", ctx.observation.text)
+        if match is None:
+            raise LookupError(f"the page shows no price for {model}")
+        return FinishDecision(
+            answer=f"The {model} costs {match.group(1)}.",
+            data={"model": model, "price": match.group(1)},
+        )
+
+    return decide
+
+
+def _after_rejection(step: Callable[[DecisionContext], ScriptedAnswer]) -> ScriptedStep:
+    """``step``, run only if the previous step was a finish claim the goal check rejected."""
+
+    def decide(ctx: DecisionContext) -> ScriptedAnswer:
+        if not ctx.history or not ctx.history[-1].rejected_finish:
+            raise LookupError("expected the previous finish claim to have been rejected")
+        return step(ctx)
+
+    return decide
 
 
 SEARCH_BY_PROCESSOR = Scenario(
@@ -134,10 +166,30 @@ EXTRACT_DETAIL_SPECS = Scenario(
     scripted_solution=lambda: [_open_link("Terra 14 Rugged"), _finish_with_specs],
 )
 
+PRICE_FROM_PRODUCT_PAGE = Scenario(
+    name="price-from-product-page",
+    goal="Find the current price of the Aero 16 Pro, as shown on its product page.",
+    start_path="index.html",
+    check=GoalCheck(
+        url_pattern=r"/laptops/aero-16-pro\.html$",
+        page_text=("Aero 16 Pro",),
+        answer_text=("$1,349",),
+        data={"model": "Aero 16 Pro", "price": "$1,349"},
+    ),
+    # The catalog shows the list price ($1,499); the product page shows the sale price. The
+    # first claim reads the catalog and is rejected; the run then opens the product page.
+    scripted_solution=lambda: [
+        _finish_with_price("Aero 16 Pro"),
+        _after_rejection(_open_link("Aero 16 Pro")),
+        _finish_with_price("Aero 16 Pro"),
+    ],
+)
+
 SCENARIOS: tuple[Scenario, ...] = (
     SEARCH_BY_PROCESSOR,
     FILTER_BY_PRICE_AND_STOCK,
     EXTRACT_DETAIL_SPECS,
+    PRICE_FROM_PRODUCT_PAGE,
 )
 
 

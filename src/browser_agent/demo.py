@@ -2,7 +2,8 @@
 
 ``python -m browser_agent.demo [--trace-dir traces] [--model scripted|openai_compat]`` starts the
 local demo site, runs each scenario in :mod:`browser_agent.scenarios` in headless Chromium and
-prints the goal, the number of steps, the run status, the goal verdict and the trace folder.
+prints the goal, the number of steps, the run status, any finish claim the goal check rejected
+(with the criteria that failed), the final goal verdict and the trace folder.
 
 By default the decisions come from :class:`ScriptedDecisionModel`, a deterministic replay, not a
 language model. With ``--model openai_compat`` they come from an OpenAI-compatible server
@@ -23,6 +24,7 @@ from browser_agent.agent.loop import AgentRun, BrowserAgent
 from browser_agent.browser.session import BrowserSession
 from browser_agent.config import BrowserSettings, LLMSettings
 from browser_agent.decision.base import DecisionModel
+from browser_agent.decision.models import FinishDecision
 from browser_agent.decision.openai_compat import OpenAICompatDecisionModel
 from browser_agent.decision.scripted import ScriptedDecisionModel
 from browser_agent.demo_server import DEFAULT_ROOT, DemoServer
@@ -96,8 +98,17 @@ def format_run(position: str, scenario: Scenario, run: AgentRun) -> str:
         f"  goal:    {run.goal}",
         f"  steps:   {len(run.steps)}",
         f"  status:  {run.status}",
-        f"  verdict: {verdict}",
     ]
+    for step in run.rejected_finishes:
+        claim = step.decision.answer if isinstance(step.decision, FinishDecision) else ""
+        lines.append(f"  rejected claim at step {step.index}: {claim}")
+        if step.goal_check is not None:
+            lines += [
+                f"    failed: {c.criterion} ({c.detail})"
+                for c in step.goal_check.criteria
+                if c.status != "passed"
+            ]
+    lines.append(f"  verdict: {verdict}")
     if run.answer is not None:
         lines.append(f"  answer:  {run.answer}")
     lines.append(f"  trace:   {run.trace_dir}")
