@@ -29,7 +29,9 @@ Answer with exactly one JSON decision:
 or personal details, or information only the user has.
 
 Never try to get past a CAPTCHA, a login or another access control yourself. Check the result \
-of each action in the next observation before you rely on it.
+of each action in the next observation before you rely on it. If the page is still loading \
+content you need, use the wait action, with the text you expect to appear, instead of answering \
+early; waiting does not get you past a CAPTCHA or a login.
 """
 
 DEFAULT_HISTORY_STEPS = 10

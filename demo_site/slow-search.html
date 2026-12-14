@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Warehouse search - Laptop Shop (demo)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <span class="brand">Laptop Shop (demo)</span>
+    <nav>
+      <a href="index.html">Catalog</a>
+      <a href="search.html">Search</a>
+      <a href="account.html">Account</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Warehouse search</h1>
+    <p class="muted">Stock is looked up in the warehouse; the list appears about a second after the page.</p>
+    <form id="search-form" action="slow-search.html" method="get" role="search">
+      <label for="q">Keywords</label>
+      <input id="q" name="q" type="search" placeholder="Model, brand or processor">
+      <button type="submit">Search</button>
+    </form>
+    <p id="result-count" role="status"></p>
+    <ul id="results"></ul>
+  </main>
+  <script>
+const LAPTOPS = [{"slug": "aero-14", "name": "Aero 14", "brand": "Northwind", "price": 899, "cpu": "Intel Core Ultra 5 125H", "ram_gb": 16, "in_stock": true}, {"slug": "aero-16-pro", "name": "Aero 16 Pro", "brand": "Northwind", "price": 1499, "cpu": "Intel Core Ultra 7 155H", "ram_gb": 32, "in_stock": true}, {"slug": "lumen-13", "name": "Lumen 13", "brand": "Brightline", "price": 749, "cpu": "AMD Ryzen 5 7640U", "ram_gb": 16, "in_stock": false}, {"slug": "lumen-15-studio", "name": "Lumen 15 Studio", "brand": "Brightline", "price": 1299, "cpu": "AMD Ryzen 7 8845HS", "ram_gb": 32, "in_stock": true}, {"slug": "terra-14-rugged", "name": "Terra 14 Rugged", "brand": "Fieldcraft", "price": 1099, "cpu": "Intel Core i5-1345U", "ram_gb": 16, "in_stock": true}, {"slug": "pico-12", "name": "Pico 12", "brand": "Fieldcraft", "price": 549, "cpu": "Intel N200", "ram_gb": 8, "in_stock": false}];
+    // The list is rendered by a timer, not with the page: a reader has to wait for it.
+    const RENDER_DELAY_MS = 1200;
+    const params = new URLSearchParams(window.location.search);
+    const form = document.getElementById("search-form");
+    const status = document.getElementById("result-count");
+    form.q.value = params.get("q") || "";
+    const render = () => {
+      const words = form.q.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const matches = LAPTOPS.filter((lap) => {
+        const haystack = `${lap.name} ${lap.brand} ${lap.cpu}`.toLowerCase();
+        return words.every((word) => haystack.includes(word));
+      });
+      const list = document.getElementById("results");
+      for (const lap of matches) {
+        const item = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = `laptops/${lap.slug}.html`;
+        link.textContent = lap.name;
+        const stock = lap.in_stock ? "in stock" : "out of stock";
+        item.append(link, ` - ${lap.brand}, ${lap.cpu}, ${stock}`);
+        list.append(item);
+      }
+      status.textContent = `${matches.length} result${matches.length === 1 ? "" : "s"}`;
+    };
+    if (params.has("q")) {
+      status.textContent = "Searching the warehouse...";
+      setTimeout(render, RENDER_DELAY_MS);
+    } else {
+      status.textContent = "Enter keywords to search the warehouse.";
+    }
+  </script>
+</body>
+</html>

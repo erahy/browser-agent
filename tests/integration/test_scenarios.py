@@ -5,21 +5,27 @@ The decision models are ScriptedDecisionModel (deterministic replay, not an LLM)
 
 import pytest
 
+from browser_agent.actions import FillAction, SubmitAction, WaitAction
 from browser_agent.agent import AgentRun, BrowserAgent
 from browser_agent.browser import BrowserSession
 from browser_agent.config import BrowserSettings
 from browser_agent.decision import (
+    ActDecision,
     AskHumanDecision,
     FinishDecision,
     ScriptedDecisionModel,
     ScriptedStep,
+    element_id,
 )
 from browser_agent.demo_server import DemoServer
+from browser_agent.observation import observe_page
 from browser_agent.scenarios import (
     EXTRACT_DETAIL_SPECS,
+    FIX_SHIPPING_FORM_ERROR,
     PRICE_FROM_PRODUCT_PAGE,
     SCENARIOS,
     SEARCH_BY_PROCESSOR,
+    WAIT_FOR_DELAYED_RESULTS,
     Scenario,
 )
 
@@ -185,3 +191,130 @@ async def test_a_wrong_claim_can_be_recovered_in_another_scenario(
     assert run.goal_met
     assert len(run.steps) == 4
     assert [step.rejected_finish for step in run.steps] == [True, False, False, False]
+
+
+async def test_delayed_results_are_read_too_early_then_after_a_wait(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    run = await run_scenario(settings, demo_server, WAIT_FOR_DELAYED_RESULTS)
+
+    assert run.goal_met
+    assert run.answer == "2 matching laptop(s): Terra 14 Rugged, Pico 12"
+    assert run.data == {"count": 2, "models": ["Terra 14 Rugged", "Pico 12"]}
+    _fill, _submit, early, waited, accepted = run.steps
+    assert run.rejected_finishes == (early,)
+    assert isinstance(early.decision, FinishDecision)
+    assert early.decision.answer == "0 matching laptop(s): none"
+    assert early.goal_check is not None
+    assert [c.criterion for c in early.goal_check.criteria if c.status != "passed"] == [
+        "page shows '2 results'",
+        "page shows 'Terra 14 Rugged'",
+        "page shows 'Pico 12'",
+        "data['count'] == 2",
+        "data['models'] == ['Terra 14 Rugged', 'Pico 12']",
+    ]
+    assert isinstance(waited.decision, ActDecision)
+    assert waited.decision.action == WaitAction(text="result", timeout_ms=5_000)
+    assert not waited.failed
+    assert waited.result is not None
+    assert waited.result.wait is not None
+    assert waited.result.wait.condition_met is True
+    assert "Element appeared: e6 link 'Terra 14 Rugged'" in waited.changes
+    assert waited.url == early.url == accepted.url
+    assert accepted.goal_check == run.verdict
+
+
+async def test_without_goal_retries_the_early_read_of_delayed_results_is_final(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    no_retries = settings.model_copy(update={"max_goal_retries": 0})
+    run = await run_scenario(no_retries, demo_server, WAIT_FOR_DELAYED_RESULTS)
+
+    assert run.status == "finished"
+    assert run.answer == "0 matching laptop(s): none"
+    assert run.verdict is not None
+    assert run.verdict.status == "not_met"
+    assert len(run.steps) == 3
+
+
+async def test_shipping_form_error_is_read_from_the_page_and_fixed(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    run = await run_scenario(settings, demo_server, FIX_SHIPPING_FORM_ERROR)
+
+    assert run.goal_met
+    assert run.rejected_finishes == ()
+    assert all(not step.failed for step in run.steps)
+    assert run.answer == (
+        "Shipping confirmed for Test Recipient, 1 Example Street, Sampletown 00000."
+    )
+    assert run.data == {
+        "recipient": "Test Recipient",
+        "address": "1 Example Street, Sampletown",
+        "postal_code": "00000",
+    }
+    assert run.final_url == demo_server.url("shipping.html#confirmation")
+    first_submit, fix, second_submit = run.steps[3:6]
+    assert isinstance(first_submit.decision, ActDecision)
+    assert isinstance(first_submit.decision.action, SubmitAction)
+    assert first_submit.result is not None
+    assert not first_submit.result.navigated
+    assert first_submit.url == demo_server.url("shipping.html")
+    assert first_submit.changes == ("Visible page text changed",)
+    assert isinstance(fix.decision, ActDecision)
+    assert isinstance(fix.decision.action, FillAction)
+    assert fix.decision.action.text == "00000"
+    assert fix.decision.reason == "the form reported: Error: Postal code is required."
+    assert second_submit.result is not None
+    assert second_submit.result.navigated
+    assert second_submit.url == demo_server.url("shipping.html#confirmation")
+
+
+async def test_shipping_fix_follows_the_error_the_page_shows(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    # Here the postal code is filled, but with too few digits, so the page reports a different
+    # error. The same scripted step reads it and replaces the value.
+    steps = FIX_SHIPPING_FORM_ERROR.scripted_solution()
+    steps.insert(
+        3,
+        lambda ctx: ActDecision(
+            action=FillAction(agent_id=element_id(ctx, label="Postal code"), text="12"),
+            reason="enter a postal code that is too short",
+        ),
+    )
+    run = await run_scenario(settings, demo_server, FIX_SHIPPING_FORM_ERROR, steps)
+
+    assert run.goal_met
+    fix = run.steps[5]
+    assert isinstance(fix.decision, ActDecision)
+    assert fix.decision.reason == "the form reported: Error: Postal code must be 5 digits."
+    assert fix.changes == ("Value of e7 textbox 'Postal code' changed from '12' to '00000'",)
+
+
+async def test_finishing_on_the_shipping_error_is_not_met(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    steps = [
+        *FIX_SHIPPING_FORM_ERROR.scripted_solution()[:4],
+        FinishDecision(answer="The address was submitted."),
+    ]
+    no_retries = settings.model_copy(update={"max_goal_retries": 0})
+    run = await run_scenario(no_retries, demo_server, FIX_SHIPPING_FORM_ERROR, steps)
+
+    assert run.status == "finished"
+    assert run.verdict is not None
+    assert run.verdict.status == "not_met"
+    failed = [c.criterion for c in run.verdict.criteria if c.status == "failed"]
+    assert r"url matches //shipping\.html#confirmation$/" in failed
+    assert "page shows 'Shipping confirmed'" in failed
+
+
+@pytest.mark.parametrize("path", ["slow-search.html", "shipping.html"])
+async def test_new_demo_pages_raise_no_human_hand_off_signals(
+    session: BrowserSession, demo_server: DemoServer, path: str
+) -> None:
+    await session.navigate(demo_server.url(path))
+    page = await observe_page(session.page)
+    assert not page.signals.likely_captcha
+    assert not page.signals.likely_login_wall

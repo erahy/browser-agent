@@ -15,6 +15,7 @@ def isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "VIEWPORT_HEIGHT",
         "NAVIGATION_TIMEOUT_MS",
         "ACTION_TIMEOUT_MS",
+        "MAX_WAIT_MS",
         "ARTIFACTS_DIR",
         "MAX_STEPS",
         "MAX_CONSECUTIVE_FAILURES",
@@ -29,6 +30,7 @@ def test_defaults() -> None:
     assert settings.viewport == {"width": 1280, "height": 800}
     assert settings.navigation_timeout_ms == 15_000
     assert settings.action_timeout_ms == 5_000
+    assert settings.max_wait_ms == 5_000
     assert settings.artifacts_dir == Path("artifacts")
     assert settings.max_steps == 25
     assert settings.max_consecutive_failures == 3
@@ -41,6 +43,7 @@ def test_reads_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BROWSER_AGENT_VIEWPORT_HEIGHT", "768")
     monkeypatch.setenv("BROWSER_AGENT_NAVIGATION_TIMEOUT_MS", "2500")
     monkeypatch.setenv("BROWSER_AGENT_ACTION_TIMEOUT_MS", "750")
+    monkeypatch.setenv("BROWSER_AGENT_MAX_WAIT_MS", "1500")
     monkeypatch.setenv("BROWSER_AGENT_ARTIFACTS_DIR", "out/run")
     monkeypatch.setenv("BROWSER_AGENT_MAX_GOAL_RETRIES", "0")
 
@@ -50,6 +53,7 @@ def test_reads_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.viewport == {"width": 1024, "height": 768}
     assert settings.navigation_timeout_ms == 2500
     assert settings.action_timeout_ms == 750
+    assert settings.max_wait_ms == 1500
     assert settings.artifacts_dir == Path("out/run")
     assert settings.max_goal_retries == 0
 
@@ -71,6 +75,8 @@ def test_ignores_unrelated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         ("navigation_timeout_ms", -5),
         ("action_timeout_ms", 0),
         ("action_timeout_ms", 120_001),
+        ("max_wait_ms", 0),
+        ("max_wait_ms", 60_001),
         ("viewport_width", 100),
         ("viewport_height", 10_000),
         ("max_steps", 0),

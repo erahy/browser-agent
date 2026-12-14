@@ -7,16 +7,27 @@ site's fixed catalog, so they hold for any decision model.
 Each scenario also has a scripted solution: :class:`ScriptedDecisionModel` steps that reach the
 goal the way a model would, looking elements up by their accessible names and reading the result
 from the observed page. They are deterministic replays for tests and demo mode, not an LLM, and
-they show what a correct run looks like. One of them, ``price-from-product-page``, shows a
-recovery: it first claims an answer too early, gets the claim rejected by the goal check, and
-then finishes correctly.
+they show what a correct run looks like. Three of them show a recovery:
+
+- ``price-from-product-page`` claims an answer too early, gets the claim rejected by the goal
+  check, and then finishes correctly.
+- ``wait-for-delayed-results`` reads a results list before the page has rendered it, gets that
+  claim rejected, waits for the list and reads it again.
+- ``fix-shipping-form-error`` submits a form with a required field left empty, reads the
+  validation error from the page, fills the field the error names and submits again.
 """
 
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from browser_agent.actions.models import CheckAction, ClickAction, FillAction, SubmitAction
+from browser_agent.actions.models import (
+    CheckAction,
+    ClickAction,
+    FillAction,
+    SubmitAction,
+    WaitAction,
+)
 from browser_agent.decision.models import ActDecision, DecisionContext, FinishDecision
 from browser_agent.decision.scripted import ScriptedAnswer, ScriptedStep, element_id
 from browser_agent.evaluation.goal import GoalCheck
@@ -46,11 +57,14 @@ def _check_box(label: str) -> ScriptedStep:
     )
 
 
-def _submit_search() -> ScriptedStep:
+def _submit(button: str, reason: str) -> ScriptedStep:
     return lambda ctx: ActDecision(
-        action=SubmitAction(agent_id=element_id(ctx, name="Search", tag="button")),
-        reason="run the search",
+        action=SubmitAction(agent_id=element_id(ctx, name=button, tag="button")), reason=reason
     )
+
+
+def _submit_search() -> ScriptedStep:
+    return _submit("Search", "run the search")
 
 
 def _open_link(name: str) -> Callable[[DecisionContext], ActDecision]:
@@ -77,6 +91,58 @@ def _finish_with_results(ctx: DecisionContext) -> FinishDecision:
     return FinishDecision(
         answer=f"{count} matching laptop(s): {', '.join(models) or 'none'}",
         data={"count": count, "models": list(models)},
+    )
+
+
+def _finish_with_listed_results(ctx: DecisionContext) -> FinishDecision:
+    """Report the result links listed right now, without checking that the search is done.
+
+    On the warehouse search the list is rendered a moment after the page, so right after the
+    submit this finds nothing. That is the scripted "read too early" mistake.
+    """
+    models = _result_models(ctx)
+    return FinishDecision(
+        answer=f"{len(models)} matching laptop(s): {', '.join(models) or 'none'}",
+        data={"count": len(models), "models": list(models)},
+    )
+
+
+def _wait_for(text: str, *, timeout_ms: int) -> Callable[[DecisionContext], ActDecision]:
+    return lambda ctx: ActDecision(
+        action=WaitAction(text=text, timeout_ms=timeout_ms),
+        reason=f"the page has not shown {text!r} yet",
+    )
+
+
+_FORM_ERROR = re.compile(r"Error: (.+?) (?:is required|must be 5 digits)\.")
+
+
+def _fix_reported_field(values: dict[str, str]) -> ScriptedStep:
+    """Fill the field the page's validation error names, with the value the goal gives for it."""
+
+    def decide(ctx: DecisionContext) -> ActDecision:
+        match = _FORM_ERROR.search(ctx.observation.text)
+        if match is None:
+            raise LookupError("expected the page to show a validation error")
+        label = match.group(1)
+        return ActDecision(
+            action=FillAction(agent_id=element_id(ctx, label=label), text=values[label]),
+            reason=f"the form reported: {match.group(0)}",
+        )
+
+    return decide
+
+
+def _finish_with_shipping(ctx: DecisionContext) -> FinishDecision:
+    summary = re.search(
+        r"Recipient (.+?) Address (.+?) Postal code (\S+) Delivery", ctx.observation.text
+    )
+    if summary is None:
+        raise LookupError("the page does not show the shipping confirmation")
+    recipient, address, postal_code = summary.groups()
+    return FinishDecision(
+        answer=f"Shipping confirmed for {recipient}, {address} {postal_code}.",
+        data={"recipient": recipient, "address": address, "postal_code": postal_code},
     )
 
 
@@ -185,11 +251,69 @@ PRICE_FROM_PRODUCT_PAGE = Scenario(
     ],
 )
 
+WAIT_FOR_DELAYED_RESULTS = Scenario(
+    name="wait-for-delayed-results",
+    goal="Search the warehouse for Fieldcraft laptops and report how many there are.",
+    start_path="slow-search.html",
+    check=GoalCheck(
+        url_pattern=r"/slow-search\.html\?(.*&)?q=Fieldcraft\b",
+        page_text=("2 results", "Terra 14 Rugged", "Pico 12"),
+        data={"count": 2, "models": ["Terra 14 Rugged", "Pico 12"]},
+    ),
+    # The results are rendered by a timer about a second after the page loads. The first claim
+    # is made straight after the submit, lists nothing and is rejected; the run then waits for
+    # the status line ("N result(s)") and reads the list.
+    scripted_solution=lambda: [
+        _fill("Keywords", "Fieldcraft"),
+        _submit_search(),
+        _finish_with_listed_results,
+        _after_rejection(_wait_for("result", timeout_ms=5_000)),
+        _finish_with_results,
+    ],
+)
+
+SHIPPING_ADDRESS = {
+    "Full name": "Test Recipient",
+    "Street address": "1 Example Street",
+    "City": "Sampletown",
+    "Postal code": "00000",
+}
+"""Made-up values for the shipping form, by field label."""
+
+FIX_SHIPPING_FORM_ERROR = Scenario(
+    name="fix-shipping-form-error",
+    goal="Enter the shipping address Test Recipient, 1 Example Street, Sampletown, postal code "
+    "00000, and continue to the confirmation step.",
+    start_path="shipping.html",
+    check=GoalCheck(
+        url_pattern=r"/shipping\.html#confirmation$",
+        page_text=("Shipping confirmed", "Test Recipient", "1 Example Street, Sampletown"),
+        data={
+            "recipient": "Test Recipient",
+            "address": "1 Example Street, Sampletown",
+            "postal_code": "00000",
+        },
+    ),
+    # The first submit leaves the postal code empty, so the form stays on step 1 and shows an
+    # error. The next step reads which field the error names, fills it and submits again.
+    scripted_solution=lambda: [
+        _fill("Full name", SHIPPING_ADDRESS["Full name"]),
+        _fill("Street address", SHIPPING_ADDRESS["Street address"]),
+        _fill("City", SHIPPING_ADDRESS["City"]),
+        _submit("Continue", "go to the confirmation step"),
+        _fix_reported_field(SHIPPING_ADDRESS),
+        _submit("Continue", "submit the corrected form"),
+        _finish_with_shipping,
+    ],
+)
+
 SCENARIOS: tuple[Scenario, ...] = (
     SEARCH_BY_PROCESSOR,
     FILTER_BY_PRICE_AND_STOCK,
     EXTRACT_DETAIL_SPECS,
     PRICE_FROM_PRODUCT_PAGE,
+    WAIT_FOR_DELAYED_RESULTS,
+    FIX_SHIPPING_FORM_ERROR,
 )
 
 

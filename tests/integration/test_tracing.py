@@ -10,13 +10,23 @@ from pathlib import Path
 import pytest
 
 from browser_agent import demo
-from browser_agent.actions import FillAction
+from browser_agent.actions import FillAction, WaitAction, WaitOutcome
 from browser_agent.agent import BrowserAgent
 from browser_agent.browser import BrowserSession
 from browser_agent.config import BrowserSettings
-from browser_agent.decision import ActDecision, ScriptedDecisionModel, element_id
+from browser_agent.decision import (
+    ActDecision,
+    FinishDecision,
+    ScriptedDecisionModel,
+    element_id,
+)
 from browser_agent.demo_server import DemoServer
-from browser_agent.scenarios import PRICE_FROM_PRODUCT_PAGE, SCENARIOS, SEARCH_BY_PROCESSOR
+from browser_agent.scenarios import (
+    PRICE_FROM_PRODUCT_PAGE,
+    SCENARIOS,
+    SEARCH_BY_PROCESSOR,
+    WAIT_FOR_DELAYED_RESULTS,
+)
 from browser_agent.tracing import FINAL_SCREENSHOT, MASK, RUN_FILE, RunTrace
 
 pytestmark = pytest.mark.browser
@@ -129,6 +139,8 @@ def test_demo_runs_every_scenario_and_reports_where_traces_are(
         assert f"  steps:   {len(trace.steps)}" in output
     assert "  rejected claim at step 1: The Aero 16 Pro costs $1,499." in output
     assert "    failed: data['price'] == '$1,349' (got '$1,499')" in output
+    assert "  rejected claim at step 3: 0 matching laptop(s): none" in output
+    assert "[6/6] fix-shipping-form-error" in output
 
 
 async def test_a_rejected_claim_and_the_retry_are_in_run_json(
@@ -158,3 +170,68 @@ async def test_a_rejected_claim_and_the_retry_are_in_run_json(
         "step-002.png",
         "step-003.png",
     ]
+
+
+async def test_a_wait_step_is_in_run_json_with_its_outcome(
+    settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    scenario = WAIT_FOR_DELAYED_RESULTS
+    model = ScriptedDecisionModel(scenario.scripted_solution())
+    async with BrowserSession(settings) as session:
+        run = await BrowserAgent(session, model, trace_dir=tmp_path).run(
+            scenario.goal, start_url=demo_server.url(scenario.start_path), check=scenario.check
+        )
+
+    assert run.goal_met
+    assert run.trace_dir is not None
+    raw = (run.trace_dir / RUN_FILE).read_text(encoding="utf-8")
+    step = json.loads(raw)["steps"][3]
+    assert step["index"] == 4
+    assert step["decision"]["action"] == {"kind": "wait", "timeout_ms": 5000, "text": "result"}
+    assert step["error"] is None
+    assert step["screenshot"] == "step-004.png"
+    waited_ms = step["result"]["wait"]["waited_ms"]
+    assert step["result"]["wait"] == {
+        "timeout_ms": 5000,
+        "capped": False,
+        "waited_ms": waited_ms,
+        "condition_met": True,
+    }
+    assert 0 < waited_ms < 5000
+    assert step["changes"][-1] == f"Waited {waited_ms} ms until the page showed 'result'"
+
+    trace = RunTrace.model_validate_json(raw)
+    assert [s.rejected_finish for s in trace.steps] == [False, False, True, False, False]
+    traced = trace.steps[3]
+    assert isinstance(traced.decision, ActDecision)
+    assert isinstance(traced.decision.action, WaitAction)
+    assert traced.result is not None
+    assert isinstance(traced.result.wait, WaitOutcome)
+    assert len(png_files(run.trace_dir)) == 6
+
+
+async def test_a_timed_out_wait_is_a_failed_step_in_run_json(
+    settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    model = ScriptedDecisionModel(
+        [
+            ActDecision(
+                action=WaitAction(text="text this page never shows", timeout_ms=300),
+                reason="wait for the text",
+            ),
+            FinishDecision(answer="the text did not appear"),
+        ]
+    )
+    async with BrowserSession(settings) as session:
+        run = await BrowserAgent(session, model, trace_dir=tmp_path).run(
+            "Read the catalog", start_url=demo_server.url("index.html")
+        )
+
+    assert run.trace_dir is not None
+    step = json.loads((run.trace_dir / RUN_FILE).read_text(encoding="utf-8"))["steps"][0]
+    assert step["error"].startswith("wait_timed_out: ")
+    assert step["result"]["success"] is False
+    assert step["result"]["error"]["kind"] == "wait_timed_out"
+    assert step["result"]["wait"]["condition_met"] is False
+    assert step["result"]["wait"]["waited_ms"] >= 300
+    assert step["screenshot"] == "step-001.png"

@@ -18,6 +18,8 @@ from browser_agent.actions import (
     ScrollChange,
     ScrollPosition,
     SelectAction,
+    WaitAction,
+    WaitOutcome,
     parse_action,
 )
 from browser_agent.errors import (
@@ -27,6 +29,7 @@ from browser_agent.errors import (
     HumanInterventionRequiredError,
     SensitiveInputBlockedError,
     StaleObservationError,
+    WaitTimedOutError,
 )
 
 
@@ -57,6 +60,15 @@ def test_parse_action_uses_kind_discriminator() -> None:
         {"kind": "navigate", "url": "javascript:alert(1)"},
         {"kind": "navigate", "url": "/relative/path"},
         {"kind": "fill", "agent_id": "e1", "text": "x" * 5_001},
+        {"kind": "wait", "timeout_ms": 0},
+        {"kind": "wait", "timeout_ms": -1},
+        {"kind": "wait", "timeout_ms": 60_001},
+        {"kind": "wait", "timeout_ms": "soon"},
+        {"kind": "wait", "text": ""},
+        {"kind": "wait", "text": " \n "},
+        {"kind": "wait", "text": "x" * 201},
+        {"kind": "wait", "agent_id": "e1"},
+        {"kind": "wait", "until": "captcha_solved"},
     ],
 )
 def test_invalid_actions_are_rejected(data: dict[str, Any]) -> None:
@@ -151,3 +163,39 @@ def test_result_json_round_trip_keeps_the_action_type() -> None:
     assert isinstance(restored.action, ScrollAction)
     assert restored.scroll is not None
     assert restored.scroll.moved
+
+
+def test_wait_action_defaults_and_text_normalisation() -> None:
+    blind = parse_action({"kind": "wait"})
+    assert isinstance(blind, WaitAction)
+    assert (blind.timeout_ms, blind.text, blind.target_id) == (2_000, None, None)
+
+    for_text = parse_action({"kind": "wait", "timeout_ms": 60_000, "text": "  2\n results "})
+    assert for_text == WaitAction(timeout_ms=60_000, text="2 results")
+    assert for_text.model_dump() == {"kind": "wait", "timeout_ms": 60_000, "text": "2 results"}
+    assert parse_action(for_text.model_dump()) == for_text
+
+
+def test_a_timed_out_wait_is_an_ordinary_failure_not_a_human_hand_off() -> None:
+    error = WaitTimedOutError("Cannot wait: no text.", action_kind="wait")
+    failure = ActionFailure.from_error(error)
+
+    assert failure == ActionFailure(kind="wait_timed_out", message="Cannot wait: no text.")
+    assert not failure.human_intervention_required
+    assert type(failure.to_error("wait")) is WaitTimedOutError
+
+
+def test_wait_result_round_trips_with_its_outcome() -> None:
+    action = WaitAction(timeout_ms=9_000, text="2 results")
+    outcome = WaitOutcome(timeout_ms=5_000, capped=True, waited_ms=5_004, condition_met=False)
+    failure = ActionFailure(kind="wait_timed_out", message="Cannot wait: no text.")
+    result = _result(action=action, success=False, error=failure, wait=outcome)
+
+    restored = ActionResult.model_validate_json(result.model_dump_json())
+
+    assert restored == result
+    assert isinstance(restored.action, WaitAction)
+    assert restored.wait == outcome
+    assert not restored.human_intervention_required
+    with pytest.raises(WaitTimedOutError):
+        restored.raise_for_error()

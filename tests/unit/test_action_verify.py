@@ -5,9 +5,11 @@ from browser_agent.actions import (
     CheckAction,
     ClickAction,
     FillAction,
+    WaitAction,
+    WaitOutcome,
     verify_action,
 )
-from browser_agent.actions.models import Action
+from browser_agent.actions.models import Action, ActionFailure
 from browser_agent.browser import DialogEvent
 from browser_agent.observation import InteractiveElement, PageObservation, PageSignals
 
@@ -179,3 +181,47 @@ def test_failed_action_does_not_claim_a_match() -> None:
     assert verification.action_succeeded is False
     assert verification.target is not None
     assert verification.target.value_matches is None
+
+
+def test_wait_that_saw_its_text_reports_it_with_what_changed() -> None:
+    before = observation(text="Searching the warehouse...")
+    after = observation(element("e1", tag="a", role="link", name="Pico 12"), text="1 result")
+    action = WaitAction(text="result", timeout_ms=5_000)
+    outcome = WaitOutcome(timeout_ms=5_000, capped=False, waited_ms=1_180, condition_met=True)
+
+    verification = verify_action(action, result(action, wait=outcome), before, after)
+
+    assert verification.wait_condition_met is True
+    assert verification.target is None
+    assert verification.changes == (
+        "Visible page text changed",
+        "Element appeared: e1 link 'Pico 12'",
+        "Waited 1180 ms until the page showed 'result'",
+    )
+
+
+def test_wait_that_timed_out_reports_no_change_it_did_not_see() -> None:
+    page = observation(text="Searching the warehouse...")
+    action = WaitAction(text="result", timeout_ms=300)
+    outcome = WaitOutcome(timeout_ms=300, capped=False, waited_ms=304, condition_met=False)
+    failure = ActionFailure(kind="wait_timed_out", message="Cannot wait: no text.")
+    failed = result(action, success=False, error=failure, wait=outcome)
+
+    verification = verify_action(action, failed, page, page)
+
+    assert verification.action_succeeded is False
+    assert verification.wait_condition_met is False
+    assert verification.changes == ()
+
+
+def test_wait_without_text_has_no_condition() -> None:
+    before = observation(text="Searching the warehouse...")
+    after = observation(text="1 result")
+    action = WaitAction(timeout_ms=2_000)
+    outcome = WaitOutcome(timeout_ms=2_000, capped=False, waited_ms=2_001, condition_met=None)
+
+    verification = verify_action(action, result(action, wait=outcome), before, after)
+
+    assert verification.wait_condition_met is None
+    assert verification.changes == ("Visible page text changed",)
+    assert verify_action(action, result(action, wait=outcome), after, after).changes == ()

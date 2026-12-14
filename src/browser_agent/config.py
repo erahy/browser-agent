@@ -23,6 +23,12 @@ class BrowserSettings(BaseSettings):
     viewport_height: int = Field(default=800, ge=240, le=4320)
     navigation_timeout_ms: int = Field(default=15_000, gt=0, le=300_000)
     action_timeout_ms: int = Field(default=5_000, gt=0, le=120_000)
+    max_wait_ms: int = Field(
+        default=5_000,
+        gt=0,
+        le=60_000,
+        description="Longest time one wait action may take; longer requests are cut to this.",
+    )
     artifacts_dir: Path = Path("artifacts")
     max_steps: int = Field(default=25, ge=1, le=500, description="Decisions allowed per run.")
     max_consecutive_failures: int = Field(

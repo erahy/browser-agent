@@ -9,6 +9,7 @@ from browser_agent.actions.models import (
     SelectAction,
     TargetVerification,
     UncheckAction,
+    WaitAction,
 )
 from browser_agent.observation.models import InteractiveElement, PageObservation
 
@@ -77,6 +78,13 @@ def verify_action(
             changes.append(
                 f"Scrolled from ({before_pos.x}, {before_pos.y}) to ({after_pos.x}, {after_pos.y})"
             )
+    wait_condition_met: bool | None = None
+    if isinstance(action, WaitAction) and result.wait is not None:
+        wait_condition_met = result.wait.condition_met
+        if wait_condition_met:
+            changes.append(
+                f"Waited {result.wait.waited_ms} ms until the page showed {action.text!r}"
+            )
     for dialog in result.dialogs:
         changes.append(f"Dialog ({dialog.dialog_type}) opened and was {dialog.response}")
     for error in result.page_errors:
@@ -95,6 +103,7 @@ def verify_action(
         enabled_changed=enabled,
         target=target,
         scrolled=scrolled,
+        wait_condition_met=wait_condition_met,
         new_dialogs=len(result.dialogs),
         new_page_errors=len(result.page_errors),
         changes=tuple(changes),

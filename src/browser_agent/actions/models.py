@@ -18,6 +18,7 @@ from browser_agent.errors import (
     SensitiveInputBlockedError,
     StaleObservationError,
     UnsupportedElementError,
+    WaitTimedOutError,
 )
 from browser_agent.observation.models import PageObservation
 
@@ -30,6 +31,9 @@ AgentId = Annotated[
 ]
 
 ScrollDirection = Literal["up", "down", "left", "right"]
+
+MAX_WAIT_MS = 60_000
+"""Upper bound of ``wait.timeout_ms`` and of the ``max_wait_ms`` setting that caps it per run."""
 
 
 class _Action(BaseModel):
@@ -131,6 +135,36 @@ class GoBackAction(_Action):
     kind: Literal["go_back"] = "go_back"
 
 
+class WaitAction(_Action):
+    """Wait for content that appears after a delay, for at most ``timeout_ms``.
+
+    With ``text``, the wait ends as soon as the visible page text contains it (case and
+    whitespace are ignored) and fails if it has not appeared in time. Without ``text`` it simply
+    waits the whole time. The executor cuts ``timeout_ms`` to its ``max_wait_ms`` setting and
+    never waits on a page that shows a CAPTCHA.
+    """
+
+    kind: Literal["wait"] = "wait"
+    timeout_ms: int = Field(
+        default=2_000, gt=0, le=MAX_WAIT_MS, description="Longest time to wait, in milliseconds."
+    )
+    text: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Visible text to wait for, e.g. a status line that ends the loading state.",
+    )
+
+    @field_validator("text")
+    @classmethod
+    def _collapsed_text(cls, text: str | None) -> str | None:
+        if text is None:
+            return None
+        collapsed = " ".join(text.split())
+        if not collapsed:
+            raise ValueError("text must not be empty; leave it out to wait without a condition")
+        return collapsed
+
+
 Action = Annotated[
     ClickAction
     | FillAction
@@ -141,7 +175,8 @@ Action = Annotated[
     | SubmitAction
     | PressAction
     | NavigateAction
-    | GoBackAction,
+    | GoBackAction
+    | WaitAction,
     Field(discriminator="kind"),
 ]
 
@@ -162,6 +197,7 @@ FailureKind = Literal[
     "unsupported_element",
     "option_not_found",
     "invalid_action",
+    "wait_timed_out",
     "sensitive_input_blocked",
     "captcha_blocked",
 ]
@@ -175,6 +211,7 @@ FAILURE_ERRORS: dict[FailureKind, type[ActionFailedError]] = {
     "unsupported_element": UnsupportedElementError,
     "option_not_found": OptionNotFoundError,
     "invalid_action": InvalidActionError,
+    "wait_timed_out": WaitTimedOutError,
     "sensitive_input_blocked": SensitiveInputBlockedError,
     "captcha_blocked": CaptchaBlockedError,
 }
@@ -243,6 +280,19 @@ class SelectedOption(BaseModel):
     label: str
 
 
+class WaitOutcome(BaseModel):
+    """How a wait action ended."""
+
+    model_config = ConfigDict(frozen=True)
+
+    timeout_ms: int = Field(gt=0, description="The limit that applied, after the settings cap.")
+    capped: bool = Field(description="The action asked for longer than ``max_wait_ms`` allows.")
+    waited_ms: int = Field(ge=0)
+    condition_met: bool | None = Field(
+        description="Whether the awaited text was shown in time; None for a wait without text."
+    )
+
+
 class ActionResult(BaseModel):
     """What happened when an action ran: success or a typed failure, plus side effects."""
 
@@ -261,6 +311,7 @@ class ActionResult(BaseModel):
     page_errors: tuple[PageErrorEvent, ...] = ()
     selected_option: SelectedOption | None = None
     scroll: ScrollChange | None = None
+    wait: WaitOutcome | None = None
     duration_ms: int = Field(ge=0)
 
     @model_validator(mode="after")
@@ -329,6 +380,9 @@ class ActionVerification(BaseModel):
     enabled_changed: tuple[str, ...] = ()
     target: TargetVerification | None = None
     scrolled: bool | None = None
+    wait_condition_met: bool | None = Field(
+        default=None, description="None unless the action was a wait for a text."
+    )
     new_dialogs: int = 0
     new_page_errors: int = 0
     changes: tuple[str, ...] = Field(default=(), description="One plain sentence per change.")

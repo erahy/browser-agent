@@ -5,7 +5,8 @@ Failure policy (see docs/adr/0002-action-layer.md):
 - Failures caused by the page's current state are **data**: the executor returns an
   ``ActionResult`` with ``success=False`` and an ``ActionFailure`` whose ``kind`` says why
   (stale observation, element gone, hidden, disabled, read-only, wrong element type, missing
-  option, input the browser rejected, and the two human hand-offs: sensitive input and CAPTCHA).
+  option, input the browser rejected, a wait whose text did not appear in time, and the two
+  human hand-offs: sensitive input and CAPTCHA).
   The agent loop reacts to these by observing again, choosing another action or asking a human.
 - Failures of the browser machinery are **exceptions**, as for navigation in ADR 0001:
   ``ActionTimeoutError`` (Playwright or the navigation the action started did not finish in
@@ -43,6 +44,8 @@ from browser_agent.actions.models import (
     SelectedOption,
     SubmitAction,
     UncheckAction,
+    WaitAction,
+    WaitOutcome,
 )
 from browser_agent.actions.verify import verify_action
 from browser_agent.browser.events import DialogEvent, PageErrorEvent
@@ -63,6 +66,7 @@ from browser_agent.errors import (
     SensitiveInputBlockedError,
     StaleObservationError,
     UnsupportedElementError,
+    WaitTimedOutError,
 )
 from browser_agent.observation.models import (
     DOCUMENT_ID_PROPERTY,
@@ -121,6 +125,18 @@ _SUBMIT_SCRIPT = """(el) => {
   }
 }"""
 
+# What a wait looks at: the visible text, collapsed and lowercased like the awaited text, and
+# whether a CAPTCHA element is in the page.
+_WAIT_PROBE_SCRIPT = """({ text, captchaSelector }) => {
+  const body = document.body ? document.body.innerText : "";
+  return {
+    shown: text !== null && body.replace(/\\s+/g, " ").toLowerCase().includes(text),
+    captcha: document.querySelector(captchaSelector) !== null,
+  };
+}"""
+
+_WAIT_POLL_S = 0.1
+
 _CONTEXT_DESTROYED = "Execution context was destroyed"
 
 
@@ -161,6 +177,12 @@ class _TargetState(BaseModel):
 class _Effects(BaseModel):
     selected_option: SelectedOption | None = None
     scroll: ScrollChange | None = None
+    wait: WaitOutcome | None = None
+
+
+class _WaitProbe(BaseModel):
+    shown: bool
+    captcha: bool
 
 
 class _NavigationTracker:
@@ -221,7 +243,9 @@ class ActionExecutor:
 
     ``allow_sensitive_input`` must be set explicitly (it is never part of an action) before the
     executor will type into password, one-time-code or card fields. CAPTCHA elements, and forms
-    that contain one, are never acted on.
+    that contain one, are never acted on, and a ``wait`` is refused on a page that shows a
+    CAPTCHA, so waiting cannot be used to sit one out. A ``wait`` never takes longer than the
+    ``max_wait_ms`` setting.
     """
 
     def __init__(self, session: BrowserSession, *, allow_sensitive_input: bool = False) -> None:
@@ -263,6 +287,8 @@ class ActionExecutor:
             try:
                 effects = await self._dispatch(page, action, observation)
                 await self._settle(page, action, tracker)
+                if isinstance(action, WaitAction) and effects.wait is not None:
+                    self._require_wait_met(action, effects.wait)
             except ActionFailedError as exc:
                 failure = ActionFailure.from_error(exc)
             if tracker.failure is not None:
@@ -292,6 +318,7 @@ class ActionExecutor:
             page_errors=tuple(e for e in new_events if isinstance(e, PageErrorEvent)),
             selected_option=effects.selected_option,
             scroll=effects.scroll,
+            wait=effects.wait,
             duration_ms=duration_ms,
         )
 
@@ -308,6 +335,8 @@ class ActionExecutor:
             case PressAction(agent_id=None):
                 await self._guard(action, page.keyboard.press(action.key))
                 return _Effects()
+            case WaitAction():
+                return _Effects(wait=await self._wait(page, action, observation))
             case _:
                 pass
 
@@ -467,6 +496,56 @@ class ActionExecutor:
     async def _scroll_page(self, page: Page, action: ScrollAction) -> ScrollChange:
         raw = await self._guard(action, page.evaluate(_SCROLL_PAGE_SCRIPT, _scroll_delta(action)))
         return ScrollChange.model_validate(raw)
+
+    async def _wait(
+        self, page: Page, action: WaitAction, observation: PageObservation
+    ) -> WaitOutcome:
+        """Wait until the page shows the action's text, or for the whole (capped) time."""
+        limit = self._session.settings.max_wait_ms
+        timeout_ms = min(action.timeout_ms, limit)
+        text = None if action.text is None else action.text.lower()
+        started = time.perf_counter()
+        deadline = started + timeout_ms / 1000
+        met = False
+        captcha = observation.signals.likely_captcha
+        while not captcha:
+            probe = await self._probe(page, text, deadline)
+            if probe is not None:
+                met, captcha = probe.shown, probe.captcha
+            remaining = deadline - time.perf_counter()
+            if met or captcha or remaining <= 0:
+                break
+            await asyncio.sleep(remaining if text is None else min(_WAIT_POLL_S, remaining))
+        if captcha:
+            raise self._failure(
+                CaptchaBlockedError,
+                action,
+                "the page shows a CAPTCHA; a human has to complete it",
+            )
+        return WaitOutcome(
+            timeout_ms=timeout_ms,
+            capped=action.timeout_ms > limit,
+            waited_ms=round((time.perf_counter() - started) * 1000),
+            condition_met=None if text is None else met,
+        )
+
+    async def _probe(self, page: Page, text: str | None, deadline: float) -> _WaitProbe | None:
+        """Look at the page once; None while it is between documents or too busy to answer."""
+        arg = {"text": text, "captchaSelector": CAPTCHA_SELECTOR}
+        budget = max(deadline - time.perf_counter(), _WAIT_POLL_S)
+        try:
+            raw = await asyncio.wait_for(page.evaluate(_WAIT_PROBE_SCRIPT, arg), budget)
+        except (PlaywrightError, TimeoutError):
+            return None
+        return _WaitProbe.model_validate(raw)
+
+    def _require_wait_met(self, action: WaitAction, outcome: WaitOutcome) -> None:
+        if outcome.condition_met is False:
+            raise self._failure(
+                WaitTimedOutError,
+                action,
+                f"the page did not show {action.text!r} within {outcome.timeout_ms} ms",
+            )
 
     async def _settle(self, page: Page, action: Action, tracker: _NavigationTracker) -> None:
         """Wait for handlers to run and for any navigation the action started to load."""

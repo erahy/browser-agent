@@ -23,6 +23,8 @@ from browser_agent.actions.models import (
     SubmitAction,
     TargetVerification,
     UncheckAction,
+    WaitAction,
+    WaitOutcome,
     parse_action,
 )
 from browser_agent.actions.verify import verify_action
@@ -53,6 +55,8 @@ __all__ = [
     "SubmitAction",
     "TargetVerification",
     "UncheckAction",
+    "WaitAction",
+    "WaitOutcome",
     "parse_action",
     "verify_action",
 ]

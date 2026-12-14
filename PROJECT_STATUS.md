@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-11 (session 7)
+Last updated: 2026-12-14 (session 8)
 
 ## Objective
 
@@ -32,10 +32,11 @@ src/browser_agent/
                     verify_goal -> GoalVerdict (met / not_met / unverifiable, per criterion)
   tracing/          TraceWriter: per-run folder <UTC start>-<goal slug>, step-NNN.png after
                     every recorded step, final.png, run.json (RunTrace / TracedStep)
-  scenarios.py      3 demo scenarios (goal, start page, GoalCheck, scripted solution)
+  scenarios.py      6 demo scenarios (goal, start page, GoalCheck, scripted solution)
   demo.py           python -m browser_agent.demo [--model scripted|openai_compat]: all
                     scenarios, traced, exit 0/1 (2 = model server not usable)
-demo_site/          static laptop shop: catalog, 6 detail pages, search, sign-in, alert, CAPTCHA marker
+demo_site/          static laptop shop: catalog, 6 detail pages, search, delayed-results search,
+                    two-step shipping form, sign-in, alert, CAPTCHA marker
 ```
 
 Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
@@ -64,16 +65,16 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 2 | Browser lifecycle management | Done |
 | 3 | Playwright integration | Done |
 | 4 | Page observation | Done (main frame only) |
-| 5 | Browser action abstraction | Done (click, fill, select, check/uncheck, scroll, submit, press, navigate, back) |
+| 5 | Browser action abstraction | Done (click, fill, select, check/uncheck, scroll, submit, press, navigate, back, wait) |
 | 6 | Goal and task planning | Partial (per-step decisions via DecisionModel; no explicit up-front plan; OpenAI-compatible provider in code, not run live) |
 | 7 | Action execution loop | Done (observe -> decide -> act -> record, step budget, failure limit; scripted model only) |
 | 8 | State verification | Done for actions (change report) and goals (GoalCheck verdicts); no LLM judge for open-ended goals |
 | 9 | DOM-based interaction | Done (data-agent-id targeting with live pre-checks) |
-| 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`; no strategies) |
+| 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`, bounded `wait` for late content with timeouts as data; no strategies) |
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run) |
-| 13 | Reproducible demo scenarios | Partial (4 scenarios with checks and scripted solutions, one recovering from a rejected finish; `python -m browser_agent.demo`; no layout-change or slow-page scenarios) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0007; no Docker) |
+| 13 | Reproducible demo scenarios | Partial (6 scenarios with checks and scripted solutions, three with a recovery: rejected finish, late content, form validation error; `python -m browser_agent.demo`; no layout-change scenario) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0008; no Docker) |
 
 Delivery schedule position: Week 2 (Core functionality, Dec 10–16). Ahead of plan (goal
 verification was planned for Week 4). The OpenAI-compatible provider exists and drives a real
@@ -122,14 +123,33 @@ or a key.
   the catalog list price) whose scripted solution is rejected once and recovers; demo prints
   rejected claims. 29 new tests (5 in real Chromium), ADR 0007.
 
+- 2026-12-14: `wait` action (`WaitAction`: `timeout_ms`, optional `text`; the executor polls the
+  visible page text every 100 ms and follows a navigation during the wait; `ActionResult.wait` is a
+  `WaitOutcome`; a missed condition is a failed result of kind `wait_timed_out`; requests above
+  `BROWSER_AGENT_MAX_WAIT_MS` (default 5000) are cut and flagged `capped`; refused with
+  `captcha_blocked` when a CAPTCHA is observed before or appears during the wait). Demo pages
+  `slow-search.html` (results rendered 1200 ms after load) and `shipping.html` (JS validation, then
+  a confirmation step). Scenarios `wait-for-delayed-results` (early claim rejected, then wait, then
+  finish from the page) and `fix-shipping-form-error` (reads the page's error line, fills the field
+  it names, resubmits). Demo 6 of 6. 45 new tests (23 in real Chromium), ADR 0008.
+
 ## Remaining tasks
 
 - A live run of the scenarios with a real model (Ollama not installed here, no API key).
 - Explicit planning, recovery strategies, a trace viewer.
-- Demo scenarios (task collection), more demo pages (changed layouts, slow pages, multi-step forms).
+- A changed-layout demo scenario (element moved or renamed after the first observation).
 - Docker setup.
 
 ## Known bugs and limitations
+
+- `wait` sees only the main frame's visible text; the mid-wait CAPTCHA check looks for CAPTCHA
+  elements only (script- or iframe-only challenges are caught by the observations before and
+  after); polling adds up to 100 ms. How a real model uses `wait` is unmeasured.
+- `wait-for-delayed-results` spends the run's single goal retry on the scripted early claim, so it
+  is not met with `BROWSER_AGENT_MAX_GOAL_RETRIES=0`. Its "read too early" step assumes the first
+  observation happens within 1.2 s of page load; a longer stall would make the early claim correct
+  (goal still met, recovery-shape assertions would fail). Flakiness runs were sequential on an idle
+  machine, not under CPU load.
 
 - Goal-verdict recovery is shown only with the scripted model; how a real LLM uses the rejection
   feedback is unverified. The demo prints a stderr warning for the rejected step (the loop's
@@ -165,6 +185,11 @@ or a key.
   (the executor still refuses to type into password fields).
 
 ## Test status
+
+2026-12-14: `pytest` 297 passed (90 real headless Chromium tests; the wait, scenario and trace
+tests passed 6 runs in a row); `ruff check`, `ruff format --check`, `mypy src` (strict, 29 source
+files) clean; `python -m browser_agent.demo` exits 0 with 6 of 6 goal checks met. No live model run
+(no model server or key on this PC).
 
 2026-12-11: `pytest` 252 passed (67 real headless Chromium tests; the new scenario and trace tests
 passed 5 runs in a row); `ruff check`, `ruff format --check`, `mypy src` (strict, 29 source files)
@@ -204,6 +229,9 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
   limit; `finish` is a claim.
 - ADR 0004: literal goal checks written in advance, three verdicts with failure first, verdict
   kept apart from run status, scenarios in the package with scripted solutions.
+- ADR 0008: `wait` takes an expected text rather than an element id and reports whether it appeared;
+  a missed condition is data, not an exception or a hand-off; long requests are capped, not
+  rejected; a wait is refused on a CAPTCHA page so it cannot be used to sit one out.
 - ADR 0007: only `not_met` is retried (never `unverifiable`); the rejection lists unmet criteria and
   observations but not expected values; rejected claims are ordinary failed steps for the
   consecutive-failure limit.
@@ -213,15 +241,19 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Recommended next tasks
 
-1. More demo-site scenarios that exercise recovery: a changed layout (element moved after the first
-   observation), a slow page that needs a wait, and a multi-step form with validation errors.
-2. A live run of the scenarios with Ollama once it is installed with a model pulled.
-3. Explicit up-front planning (a short plan in the first decision, shown in later prompts).
+1. Explicit up-front planning: a short plan produced with the first decision, kept on the run, shown
+   in later prompts and in the trace, revisable after a failed step.
+2. A changed-layout scenario (the target moves or is renamed between observations) to exercise
+   stale-id recovery end to end.
+3. A live run of the six scenarios with Ollama once it is installed with a model pulled (user
+   action).
+4. Stop the run on a login wall in the loop instead of relying on the model choosing `ask_human`.
 
 ## Exact next step
 
-Add a `wait` action (bounded, for content that appears after a delay) and two demo-site pages: a
-delayed-results search (results rendered after ~1 s by a timer) and a two-step shipping form that
-shows a validation error on the first submit. Add scenarios for both whose scripted solutions hit
-the failure once (empty results / validation error) and recover, with real-Chromium tests run
-several times for flakiness.
+Add planning to the decision layer: a `Plan` model (ordered short steps, current step index), an
+optional `plan` field on the decision the model may set on its first turn and revise later, stored
+on `AgentRun`, rendered into `DecisionContext` prompts (with the step it believes it is on) and
+written to `run.json` (bump the trace `format_version`). `ScriptedDecisionModel` scenarios gain
+plans; tests cover parsing, prompt rendering, plan revision after a failed step, and that a run
+without a plan behaves exactly as today.

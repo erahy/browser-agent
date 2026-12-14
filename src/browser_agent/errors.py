@@ -118,6 +118,12 @@ class InvalidActionError(ActionFailedError):
     failure_kind: ClassVar[str] = "invalid_action"
 
 
+class WaitTimedOutError(ActionFailedError):
+    """The text a ``wait`` action was waiting for did not appear within its time limit."""
+
+    failure_kind: ClassVar[str] = "wait_timed_out"
+
+
 class HumanInterventionRequiredError(ActionFailedError):
     """The action touches something only a human should handle. The agent must not proceed."""
 

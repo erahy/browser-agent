@@ -3,8 +3,16 @@ from typing import Any
 
 import pytest
 
-from browser_agent.actions import ActionResult, ClickAction, FillAction
+from browser_agent.actions import (
+    ActionFailure,
+    ActionResult,
+    ClickAction,
+    FillAction,
+    WaitAction,
+    WaitOutcome,
+)
 from browser_agent.decision import (
+    SYSTEM_PROMPT,
     ActDecision,
     AskHumanDecision,
     DecisionContext,
@@ -87,6 +95,17 @@ class TestParseDecision:
         assert isinstance(decision, ActDecision)
         assert decision.action == FillAction(agent_id="e4", text="Ryzen")
 
+    def test_act_decision_with_a_wait(self) -> None:
+        decision = parse_decision(
+            {
+                "kind": "act",
+                "action": {"kind": "wait", "text": "results", "timeout_ms": 3000},
+                "reason": "the list is still loading",
+            }
+        )
+        assert isinstance(decision, ActDecision)
+        assert decision.action == WaitAction(text="results", timeout_ms=3_000)
+
     def test_finish_and_ask_human(self) -> None:
         finish = parse_decision({"kind": "finish", "answer": "2 found", "data": {"n": 2}})
         assert finish == FinishDecision(answer="2 found", data={"n": 2})
@@ -99,6 +118,10 @@ class TestParseDecision:
             ({"kind": "act", "action": {"kind": "click"}, "reason": "x"}, "agent_id"),
             ({"kind": "act", "action": {"kind": "click", "agent_id": "e1"}}, "reason"),
             ({"kind": "act", "action": {"kind": "teleport"}, "reason": "x"}, "teleport"),
+            (
+                {"kind": "act", "action": {"kind": "wait", "timeout_ms": 600_000}, "reason": "x"},
+                "action.wait.timeout_ms",
+            ),
             ({"kind": "finish", "answer": ""}, "answer"),
             ({"kind": "finish", "answer": "ok", "confidence": 1}, "confidence"),
             ({"kind": "celebrate"}, "celebrate"),
@@ -118,6 +141,21 @@ class TestParseDecision:
             "finish",
             "ask_human",
         }
+
+    def test_json_schema_describes_the_wait_action_and_its_bounds(self) -> None:
+        schema: Any = decision_json_schema()
+        wait = schema["$defs"]["WaitAction"]
+        assert wait["properties"]["kind"]["const"] == "wait"
+        assert wait["properties"]["timeout_ms"]["maximum"] == 60_000
+        assert wait["properties"]["timeout_ms"]["exclusiveMinimum"] == 0
+        assert "text" not in wait.get("required", [])
+        assert "never waits on a page that shows a CAPTCHA" in wait["description"]
+        action = schema["$defs"]["ActDecision"]["properties"]["action"]
+        assert action["discriminator"]["mapping"]["wait"] == "#/$defs/WaitAction"
+
+    def test_system_prompt_says_when_to_wait_and_that_it_is_no_bypass(self) -> None:
+        assert "use the wait action" in SYSTEM_PROMPT
+        assert "waiting does not get you past a CAPTCHA or a login" in SYSTEM_PROMPT
 
 
 class TestScriptedDecisionModel:
@@ -248,6 +286,53 @@ class TestRendering:
         assert "   - nothing visible changed" in text
         assert "   - URL changed from a to b" in text
         assert f"Current page:\nURL: {URL}\nTitle: Search" in text
+
+    def test_wait_steps_show_what_was_waited_for_and_how_it_ended(self) -> None:
+        wait = ActDecision(
+            action=WaitAction(text="results", timeout_ms=3_000), reason="still loading"
+        )
+        fields: dict[str, Any] = {
+            "action": wait.action,
+            "url_before": URL,
+            "url_after": URL,
+            "navigated": False,
+            "duration_ms": 3_010,
+        }
+        timed_out = ActionResult(
+            **fields,
+            success=False,
+            error=ActionFailure(kind="wait_timed_out", message="Cannot wait: no text."),
+            wait=WaitOutcome(timeout_ms=3_000, capped=False, waited_ms=3_004, condition_met=False),
+        )
+        seen = ActionResult(
+            **fields,
+            success=True,
+            wait=WaitOutcome(timeout_ms=3_000, capped=False, waited_ms=412, condition_met=True),
+        )
+        history = (
+            StepRecord(
+                index=1,
+                decision=wait,
+                result=timed_out,
+                error="wait_timed_out: Cannot wait: no text.",
+                url=URL,
+            ),
+            StepRecord(
+                index=2,
+                decision=wait,
+                result=seen,
+                changes=("Waited 412 ms until the page showed 'results'",),
+                url=URL,
+            ),
+        )
+        text = render_context(context(history=history, step=3))
+
+        assert (
+            '1. {"kind": "wait", "text": "results", "timeout_ms": 3000} (still loading)\n'
+            "   failed: wait_timed_out: Cannot wait: no text.\n"
+            '2. {"kind": "wait", "text": "results", "timeout_ms": 3000} (still loading)\n'
+            "   - Waited 412 ms until the page showed 'results'"
+        ) in text
 
     def test_failed_step_is_shown_as_failed(self) -> None:
         step = StepRecord(index=1, error="element_not_found: no e999", url=URL)

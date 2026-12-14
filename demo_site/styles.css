@@ -12,3 +12,4 @@ td.num { text-align: right; }
 form label { display: block; margin-top: 8px; }
 form button { margin-top: 12px; }
 .g-recaptcha { width: 300px; height: 74px; border: 1px solid #ccc; background: #f9f9f9; }
+.error { color: #a00; font-weight: bold; }

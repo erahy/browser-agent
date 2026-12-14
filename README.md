@@ -8,16 +8,17 @@ The browser layer, page observation, the action layer and the observe → decide
 exist. Decisions come from a deterministic scripted model (tests and the default demo) or from
 an OpenAI-compatible chat-completions server such as a local Ollama (see
 [Using a real model](#using-a-real-model); not yet run against a live server). A finished run can be verified against a goal check written in advance, and
-four reproducible demo scenarios use it. A `finish` claim that fails the check can be sent back to
+six reproducible demo scenarios use it. A `finish` claim that fails the check can be sent back to
 the model (bounded by `BROWSER_AGENT_MAX_GOAL_RETRIES`) so it keeps working. Runs can be traced to
 disk (`run.json` plus a screenshot per step), and `python -m browser_agent.demo` runs every
-scenario with tracing. Recovery strategies beyond "tell the model what failed" are not built.
+scenario with tracing. A bounded `wait` action covers content that appears after a delay. Recovery
+strategies beyond "tell the model what failed" are not built.
 
 ## What exists today
 
 - **Configuration** (`browser_agent.config.BrowserSettings`): headless mode, viewport, navigation
-  and action timeouts, artifacts directory, run limits (`max_steps`, `max_consecutive_failures`,
-  `max_goal_retries`). Read from `BROWSER_AGENT_*` environment variables or
+  and action timeouts, the longest allowed wait (`max_wait_ms`), artifacts directory, run limits
+  (`max_steps`, `max_consecutive_failures`, `max_goal_retries`). Read from `BROWSER_AGENT_*` environment variables or
   a `.env` file, validated by pydantic-settings. See `.env.example`. Model server settings are
   `browser_agent.config.LLMSettings` (`BROWSER_AGENT_LLM_*`).
 - **Browser session** (`browser_agent.browser.BrowserSession`): async context manager that
@@ -38,7 +39,8 @@ scenario with tracing. Recovery strategies beyond "tell the model what failed" a
   observation carries a random `document_id`, which changes on every navigation or reload.
 - **Actions** (`browser_agent.actions`): typed pydantic actions, discriminated on `kind`:
   `click`, `fill`, `select` (by value or label), `check`, `uncheck`, `scroll` (page or element),
-  `submit`, `press`, `navigate` and `go_back`. `parse_action(dict)` validates model output.
+  `submit`, `press`, `navigate`, `go_back` and `wait`. `parse_action(dict)` validates model
+  output.
   - `ActionExecutor(session).execute(action, observation)` resolves `[data-agent-id="eN"]` in
     the live page, checks the element first, acts with the configured action timeout and
     returns an `ActionResult`: success or a typed failure, URL before/after, whether the main
@@ -47,8 +49,8 @@ scenario with tracing. Recovery strategies beyond "tell the model what failed" a
   - Failures the agent can react to are data (`result.error.kind`): `stale_observation` (the
     page shows a newer document than the observation), `element_not_found`,
     `element_not_visible`, `element_disabled`, `element_not_editable`, `unsupported_element`,
-    `option_not_found`, `invalid_action`, and two human hand-offs: `sensitive_input_blocked`
-    and `captcha_blocked`. `result.raise_for_error()` raises the matching typed error.
+    `option_not_found`, `invalid_action`, `wait_timed_out`, and two human hand-offs:
+    `sensitive_input_blocked` and `captcha_blocked`. `result.raise_for_error()` raises the matching typed error.
     Timeouts (`ActionTimeoutError`) and navigations that produce no document
     (`ActionNavigationError`) raise.
   - The executor never types into password, one-time-code or card fields unless it was built
@@ -59,6 +61,16 @@ scenario with tracing. Recovery strategies beyond "tell the model what failed" a
     elements added/removed, values, checked and enabled states that changed, whether the
     target now holds the filled text, selected option or checked state, scroll movement, new
     dialogs. It states facts; judging the goal is a later step.
+  - `wait` is for content that a page renders after a delay:
+    `{"kind": "wait", "text": "results", "timeout_ms": 3000}` returns as soon as the visible page
+    text contains `text` (case and whitespace ignored), and is a failed result of kind
+    `wait_timed_out` (data, not an exception) if it has not appeared in time. Without `text` it
+    waits the whole `timeout_ms` (default 2000). `result.wait` says how it ended: the limit that
+    applied, whether it was cut, the time waited and `condition_met`. One wait never takes longer
+    than `BROWSER_AGENT_MAX_WAIT_MS` (default 5000, at most 60000); a longer request is cut to it.
+    A wait is refused with `captcha_blocked` when the page shows a CAPTCHA, before or during the
+    wait, so it cannot be used to sit out a challenge; it touches no element and types nothing.
+    See [docs/adr/0008-wait-action-and-recovery-scenarios.md](docs/adr/0008-wait-action-and-recovery-scenarios.md).
 - **Decisions** (`browser_agent.decision`): the `DecisionModel` protocol
   (`decide(context) -> Decision`) that a real LLM provider will implement. A decision is one of
   `act` (one typed action plus a reason), `finish` (answer and structured data) or `ask_human`
@@ -99,11 +111,19 @@ scenario with tracing. Recovery strategies beyond "tell the model what failed" a
   fix. `run.rejected_finishes` lists the rejected claims; they are in `run.json` too. See
   [docs/adr/0007-goal-verdict-recovery.md](docs/adr/0007-goal-verdict-recovery.md).
 - **Demo scenarios** (`browser_agent.scenarios`): `search-by-processor`,
-  `filter-by-price-and-stock`, `extract-detail-specs` and `price-from-product-page`, each a goal,
-  a start page and a `GoalCheck`, plus a scripted solution that reads its answer from the
-  observed page. The `price-from-product-page` solution first answers from the catalog (list
-  price $1,499), gets that claim rejected, then opens the product page and reports the sale price
-  ($1,349).
+  `filter-by-price-and-stock`, `extract-detail-specs`, `price-from-product-page`,
+  `wait-for-delayed-results` and `fix-shipping-form-error`, each a goal, a start page and a
+  `GoalCheck`, plus a scripted solution that reads its answer from the observed page. Three of
+  the solutions run into a problem once and recover:
+  - `price-from-product-page` first answers from the catalog (list price $1,499), gets that claim
+    rejected, then opens the product page and reports the sale price ($1,349).
+  - `wait-for-delayed-results` searches a page whose result list is rendered about a second
+    after the page loads. It reports the empty list it sees right after the submit, gets that
+    claim rejected, waits for the result count with a `wait` action and reads the list.
+  - `fix-shipping-form-error` fills a two-step shipping form (made-up address) but leaves the
+    postal code empty. The page stays on step 1 and shows "Error: Postal code is required."; the
+    solution reads which field the error names, fills it, submits again and reports the
+    confirmation step.
 - **Run traces** (`browser_agent.tracing`): `BrowserAgent(session, model, trace_dir=...)` writes
   each run to its own folder (`<UTC start>-<goal slug>`): a PNG after every recorded step,
   `final.png`, and `run.json` (goal, start URL, model name, status, answer and data, verdict with
@@ -116,7 +136,9 @@ scenario with tracing. Recovery strategies beyond "tell the model what failed" a
 - **Demo site** (`demo_site/`): a small static laptop shop: catalog, six detail pages, a working
   client-side search form, a sign-in page, a page that opens an alert on load (and a confirm on
   click), and a page with a CAPTCHA marker. The catalog shows list prices; the Aero 16 Pro page
-  shows a sale price. `browser_agent.demo_server.DemoServer` serves it on
+  shows a sale price. `slow-search.html` is a search whose results are rendered by a timer 1.2 s
+  after the page loads, and `shipping.html` is a two-step shipping form with client-side
+  validation that sends nothing anywhere. `browser_agent.demo_server.DemoServer` serves it on
   an ephemeral `127.0.0.1` port from a background thread.
 
 Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/0001-architecture-and-observation-model.md),
@@ -125,7 +147,8 @@ Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/000
 [docs/adr/0004-goal-verification.md](docs/adr/0004-goal-verification.md),
 [docs/adr/0005-run-traces.md](docs/adr/0005-run-traces.md),
 [docs/adr/0006-openai-compatible-provider.md](docs/adr/0006-openai-compatible-provider.md),
-[docs/adr/0007-goal-verdict-recovery.md](docs/adr/0007-goal-verdict-recovery.md).
+[docs/adr/0007-goal-verdict-recovery.md](docs/adr/0007-goal-verdict-recovery.md),
+[docs/adr/0008-wait-action-and-recovery-scenarios.md](docs/adr/0008-wait-action-and-recovery-scenarios.md).
 
 ## Planned (not built yet)
 
@@ -133,7 +156,7 @@ Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/000
   a mocked HTTP transport so far), and providers with native APIs.
 - Explicit planning (task decomposition before acting) and recovery strategies.
 - A trace viewer (traces are files only: `run.json` and PNGs).
-- More demo-site scenarios (changed layouts, slow pages, multi-step forms).
+- More demo-site scenarios (changed layouts).
 
 ## Setup
 
@@ -182,56 +205,82 @@ not model quality.
 .venv\Scripts\python -m browser_agent.demo --trace-dir C:\tmp\traces
 ```
 
-Output of a real run (2026-12-11, stdout; the loop also logs the rejected step as a warning on
-stderr):
+Output of a real run (2026-12-14, stdout; the loop also logs the two rejected steps as
+warnings on stderr):
 
 ```text
 Scripted demo: each scenario is solved by ScriptedDecisionModel, a fixed replay of steps, not an LLM.
-Demo site: http://127.0.0.1:57359/
+Demo site: http://127.0.0.1:60212/
 Traces:    C:\tmp\traces
 
-[1/4] search-by-processor
+[1/6] search-by-processor
   goal:    Find the laptops with an AMD Ryzen processor and report how many there are.
   steps:   3
   status:  finished
   verdict: met (all 6 criteria passed)
   answer:  2 matching laptop(s): Lumen 13, Lumen 15 Studio
-  trace:   C:\tmp\traces\20261211T082108Z-find-the-laptops-with-an-amd-ryzen
+  trace:   C:\tmp\traces\20261214T090046Z-find-the-laptops-with-an-amd-ryzen
 
-[2/4] filter-by-price-and-stock
+[2/6] filter-by-price-and-stock
   goal:    Find the laptops that cost at most $1,000 and are in stock.
   steps:   4
   status:  finished
   verdict: met (all 5 criteria passed)
   answer:  1 matching laptop(s): Aero 14
-  trace:   C:\tmp\traces\20261211T082109Z-find-the-laptops-that-cost-at-most-1-000
+  trace:   C:\tmp\traces\20261214T090046Z-find-the-laptops-that-cost-at-most-1-000
 
-[3/4] extract-detail-specs
+[3/6] extract-detail-specs
   goal:    Open the Terra 14 Rugged product page and report its processor, memory and weight.
   steps:   2
   status:  finished
   verdict: met (all 6 criteria passed)
   answer:  Terra 14 Rugged: processor Intel Core i5-1345U, memory 16 GB, weight 2.2 kg
-  trace:   C:\tmp\traces\20261211T082109Z-open-the-terra-14-rugged-product-page
+  trace:   C:\tmp\traces\20261214T090046Z-open-the-terra-14-rugged-product-page
 
-[4/4] price-from-product-page
+[4/6] price-from-product-page
   goal:    Find the current price of the Aero 16 Pro, as shown on its product page.
   steps:   3
   status:  finished
   rejected claim at step 1: The Aero 16 Pro costs $1,499.
-    failed: url matches //laptops/aero-16-pro\.html$/ (final url is http://127.0.0.1:57359/index.html)
+    failed: url matches //laptops/aero-16-pro\.html$/ (final url is http://127.0.0.1:60212/index.html)
     failed: answer mentions '$1,349' (not found in the answer)
     failed: data['price'] == '$1,349' (got '$1,499')
   verdict: met (all 5 criteria passed)
   answer:  The Aero 16 Pro costs $1,349.
-  trace:   C:\tmp\traces\20261211T082109Z-find-the-current-price-of-the-aero-16
+  trace:   C:\tmp\traces\20261214T090047Z-find-the-current-price-of-the-aero-16
 
-4 of 4 scenario goal checks met.
+[5/6] wait-for-delayed-results
+  goal:    Search the warehouse for Fieldcraft laptops and report how many there are.
+  steps:   5
+  status:  finished
+  rejected claim at step 3: 0 matching laptop(s): none
+    failed: page shows '2 results' (not found on the final page)
+    failed: page shows 'Terra 14 Rugged' (not found on the final page)
+    failed: page shows 'Pico 12' (not found on the final page)
+    failed: data['count'] == 2 (got 0)
+    failed: data['models'] == ['Terra 14 Rugged', 'Pico 12'] (got [])
+  verdict: met (all 6 criteria passed)
+  answer:  2 matching laptop(s): Terra 14 Rugged, Pico 12
+  trace:   C:\tmp\traces\20261214T090047Z-search-the-warehouse-for-fieldcraft
+
+[6/6] fix-shipping-form-error
+  goal:    Enter the shipping address Test Recipient, 1 Example Street, Sampletown, postal code 00000, and continue to the confirmation step.
+  steps:   7
+  status:  finished
+  verdict: met (all 7 criteria passed)
+  answer:  Shipping confirmed for Test Recipient, 1 Example Street, Sampletown 00000.
+  trace:   C:\tmp\traces\20261214T090048Z-enter-the-shipping-address-test
+
+6 of 6 scenario goal checks met.
 ```
 
 In scenario 4 the first claim was read from the catalog, which shows list prices; the goal check
 rejected it, the model was shown which criteria failed, opened the product page and finished
-with the sale price.
+with the sale price. In scenario 5 the first claim was made while the page still said
+"Searching the warehouse..."; after the rejection the run waited for the result count (step 4, a
+`wait` action) and read the two results. In scenario 6 no step failed: the first submit (step 4)
+left the page on step 1 with "Error: Postal code is required.", step 5 filled the field the
+error names and step 6 submitted again.
 
 Each trace folder holds `step-001.png` ... `step-NNN.png`, `final.png` and `run.json`. A step in
 `run.json` is the agent's `StepRecord` plus its screenshot:
