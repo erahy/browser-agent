@@ -32,6 +32,7 @@ from browser_agent.actions.models import FillAction
 from browser_agent.agent.loop import AgentRun, RunStatus
 from browser_agent.config import BrowserSettings
 from browser_agent.decision.models import ActDecision, StepRecord
+from browser_agent.decision.plan import Plan
 from browser_agent.evaluation.goal import GoalVerdict
 from browser_agent.observation.models import PageObservation
 
@@ -72,6 +73,9 @@ class RunTrace(BaseModel):
     final_url: str | None
     duration_ms: int = Field(ge=0)
     verdict: GoalVerdict | None
+    plan: Plan | None = Field(
+        default=None, description="The model's plan at the end of the run, if it sent one."
+    )
     steps: tuple[TracedStep, ...]
     final_screenshot: str | None
     final_screenshot_error: str | None = None
@@ -193,6 +197,7 @@ class RunTraceRecorder:
             final_url=run.final_url,
             duration_ms=run.duration_ms,
             verdict=run.verdict,
+            plan=run.plan,
             steps=tuple(self._steps),
             final_screenshot=name,
             final_screenshot_error=error,

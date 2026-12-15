@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 
 from browser_agent.actions.models import Action, ActionResult
+from browser_agent.decision.plan import Plan, PlanSteps
 from browser_agent.errors import BrowserAgentError
 from browser_agent.evaluation.goal import GoalVerdict
 from browser_agent.observation.models import PageObservation
@@ -28,6 +29,14 @@ class ActDecision(_Decision):
     kind: Literal["act"] = "act"
     action: Action
     reason: Reason = Field(description="Why this action moves the task toward the goal.")
+    plan: PlanSteps | None = Field(
+        default=None,
+        description="Short steps toward the goal, in order. Send with the first action, and again "
+        "only to replace a plan that no longer fits.",
+    )
+    plan_step: int | None = Field(
+        default=None, description="Number (from 1) of the plan step this action works on."
+    )
 
 
 class FinishDecision(_Decision):
@@ -134,6 +143,7 @@ class DecisionContext(BaseModel):
     goal: str
     observation: PageObservation
     history: tuple[StepRecord, ...] = ()
+    plan: Plan | None = Field(default=None, description="The plan the model last sent, if any.")
     step: int = Field(ge=1, description="Number of the step being decided.")
     max_steps: int = Field(ge=1)
 

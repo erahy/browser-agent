@@ -11,7 +11,8 @@ an OpenAI-compatible chat-completions server such as a local Ollama (see
 six reproducible demo scenarios use it. A `finish` claim that fails the check can be sent back to
 the model (bounded by `BROWSER_AGENT_MAX_GOAL_RETRIES`) so it keeps working. Runs can be traced to
 disk (`run.json` plus a screenshot per step), and `python -m browser_agent.demo` runs every
-scenario with tracing. A bounded `wait` action covers content that appears after a delay. Recovery
+scenario with tracing. The model can write a short plan, see it again each turn and revise it. A
+bounded `wait` action covers content that appears after a delay. Recovery
 strategies beyond "tell the model what failed" are not built.
 
 ## What exists today
@@ -83,6 +84,13 @@ strategies beyond "tell the model what failed" are not built.
   name="Keywords")`) the way a model reads ids from the observation.
   `OpenAICompatDecisionModel` sends the same prompt to an OpenAI-compatible
   `/chat/completions` endpoint (see [Using a real model](#using-a-real-model)).
+- **Plans** (`browser_agent.decision.plan`): an `act` decision can carry `plan` (up to 10 short
+  steps) and `plan_step` (the one it works on). The loop keeps the plan, shows it in every later
+  prompt with the current step marked, and after a failed step reminds the model that it can send
+  a new one. The plan is the model's own note: the loop never executes it, and a wrong `plan_step`
+  is ignored rather than blocking the action. `run.plan` and `run.json` hold the final version;
+  earlier ones are in the steps that set them. See
+  [docs/adr/0009-model-written-plans.md](docs/adr/0009-model-written-plans.md).
 - **Agent loop** (`browser_agent.agent.BrowserAgent`): `run(goal, start_url=...)` observes the
   page, asks the model for a decision, performs it through `ActionExecutor.perform`, feeds the
   new observation and the step history back, and repeats. Every step is recorded as a
@@ -148,13 +156,14 @@ Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/000
 [docs/adr/0005-run-traces.md](docs/adr/0005-run-traces.md),
 [docs/adr/0006-openai-compatible-provider.md](docs/adr/0006-openai-compatible-provider.md),
 [docs/adr/0007-goal-verdict-recovery.md](docs/adr/0007-goal-verdict-recovery.md),
-[docs/adr/0008-wait-action-and-recovery-scenarios.md](docs/adr/0008-wait-action-and-recovery-scenarios.md).
+[docs/adr/0008-wait-action-and-recovery-scenarios.md](docs/adr/0008-wait-action-and-recovery-scenarios.md),
+[docs/adr/0009-model-written-plans.md](docs/adr/0009-model-written-plans.md).
 
 ## Planned (not built yet)
 
 - A verified live run with a real model (the OpenAI-compatible provider is tested only against
   a mocked HTTP transport so far), and providers with native APIs.
-- Explicit planning (task decomposition before acting) and recovery strategies.
+- Recovery strategies beyond feeding failures back to the model.
 - A trace viewer (traces are files only: `run.json` and PNGs).
 - More demo-site scenarios (changed layouts).
 
@@ -205,21 +214,22 @@ not model quality.
 .venv\Scripts\python -m browser_agent.demo --trace-dir C:\tmp\traces
 ```
 
-Output of a real run (2026-12-14, stdout; the loop also logs the two rejected steps as
+Output of a real run (2026-12-15, stdout; the loop also logs the two rejected steps as
 warnings on stderr):
 
 ```text
 Scripted demo: each scenario is solved by ScriptedDecisionModel, a fixed replay of steps, not an LLM.
-Demo site: http://127.0.0.1:60212/
+Demo site: http://127.0.0.1:58110/
 Traces:    C:\tmp\traces
 
 [1/6] search-by-processor
   goal:    Find the laptops with an AMD Ryzen processor and report how many there are.
   steps:   3
   status:  finished
+  plan:    3 steps (made at step 1), last on 2
   verdict: met (all 6 criteria passed)
   answer:  2 matching laptop(s): Lumen 13, Lumen 15 Studio
-  trace:   C:\tmp\traces\20261214T090046Z-find-the-laptops-with-an-amd-ryzen
+  trace:   C:\tmp\traces\20261215T083009Z-find-the-laptops-with-an-amd-ryzen
 
 [2/6] filter-by-price-and-stock
   goal:    Find the laptops that cost at most $1,000 and are in stock.
@@ -227,7 +237,7 @@ Traces:    C:\tmp\traces
   status:  finished
   verdict: met (all 5 criteria passed)
   answer:  1 matching laptop(s): Aero 14
-  trace:   C:\tmp\traces\20261214T090046Z-find-the-laptops-that-cost-at-most-1-000
+  trace:   C:\tmp\traces\20261215T083012Z-find-the-laptops-that-cost-at-most-1-000
 
 [3/6] extract-detail-specs
   goal:    Open the Terra 14 Rugged product page and report its processor, memory and weight.
@@ -235,19 +245,19 @@ Traces:    C:\tmp\traces
   status:  finished
   verdict: met (all 6 criteria passed)
   answer:  Terra 14 Rugged: processor Intel Core i5-1345U, memory 16 GB, weight 2.2 kg
-  trace:   C:\tmp\traces\20261214T090046Z-open-the-terra-14-rugged-product-page
+  trace:   C:\tmp\traces\20261215T083012Z-open-the-terra-14-rugged-product-page
 
 [4/6] price-from-product-page
   goal:    Find the current price of the Aero 16 Pro, as shown on its product page.
   steps:   3
   status:  finished
   rejected claim at step 1: The Aero 16 Pro costs $1,499.
-    failed: url matches //laptops/aero-16-pro\.html$/ (final url is http://127.0.0.1:60212/index.html)
+    failed: url matches //laptops/aero-16-pro\.html$/ (final url is http://127.0.0.1:58110/index.html)
     failed: answer mentions '$1,349' (not found in the answer)
     failed: data['price'] == '$1,349' (got '$1,499')
   verdict: met (all 5 criteria passed)
   answer:  The Aero 16 Pro costs $1,349.
-  trace:   C:\tmp\traces\20261214T090047Z-find-the-current-price-of-the-aero-16
+  trace:   C:\tmp\traces\20261215T083012Z-find-the-current-price-of-the-aero-16
 
 [5/6] wait-for-delayed-results
   goal:    Search the warehouse for Fieldcraft laptops and report how many there are.
@@ -261,15 +271,16 @@ Traces:    C:\tmp\traces
     failed: data['models'] == ['Terra 14 Rugged', 'Pico 12'] (got [])
   verdict: met (all 6 criteria passed)
   answer:  2 matching laptop(s): Terra 14 Rugged, Pico 12
-  trace:   C:\tmp\traces\20261214T090047Z-search-the-warehouse-for-fieldcraft
+  trace:   C:\tmp\traces\20261215T083013Z-search-the-warehouse-for-fieldcraft
 
 [6/6] fix-shipping-form-error
   goal:    Enter the shipping address Test Recipient, 1 Example Street, Sampletown, postal code 00000, and continue to the confirmation step.
   steps:   7
   status:  finished
+  plan:    3 steps (revision 2, made at step 5), last on 2
   verdict: met (all 7 criteria passed)
   answer:  Shipping confirmed for Test Recipient, 1 Example Street, Sampletown 00000.
-  trace:   C:\tmp\traces\20261214T090048Z-enter-the-shipping-address-test
+  trace:   C:\tmp\traces\20261215T083015Z-enter-the-shipping-address-test
 
 6 of 6 scenario goal checks met.
 ```
@@ -280,7 +291,7 @@ with the sale price. In scenario 5 the first claim was made while the page still
 "Searching the warehouse..."; after the rejection the run waited for the result count (step 4, a
 `wait` action) and read the two results. In scenario 6 no step failed: the first submit (step 4)
 left the page on step 1 with "Error: Postal code is required.", step 5 filled the field the
-error names and step 6 submitted again.
+error names, under a new plan, and step 6 submitted again.
 
 Each trace folder holds `step-001.png` ... `step-NNN.png`, `final.png` and `run.json`. A step in
 `run.json` is the agent's `StepRecord` plus its screenshot:

@@ -99,6 +99,13 @@ def format_run(position: str, scenario: Scenario, run: AgentRun) -> str:
         f"  steps:   {len(run.steps)}",
         f"  status:  {run.status}",
     ]
+    if run.plan is not None:
+        plan = run.plan
+        origin = "made" if plan.revision == 1 else f"revision {plan.revision}, made"
+        lines.append(
+            f"  plan:    {len(plan.steps)} steps ({origin} at step {plan.set_at_step}), "
+            f"last on {plan.current}"
+        )
     for step in run.rejected_finishes:
         claim = step.decision.answer if isinstance(step.decision, FinishDecision) else ""
         lines.append(f"  rejected claim at step {step.index}: {claim}")

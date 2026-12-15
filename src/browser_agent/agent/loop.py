@@ -53,6 +53,7 @@ from browser_agent.decision.models import (
     InvalidDecisionError,
     StepRecord,
 )
+from browser_agent.decision.plan import Plan, update_plan
 from browser_agent.errors import BrowserAgentError
 from browser_agent.evaluation.goal import GoalCheck, GoalVerdict, verify_goal
 from browser_agent.observation.models import PageObservation
@@ -84,6 +85,11 @@ class AgentRun(BaseModel):
     answer: str | None = Field(default=None, description="The model's answer when finished.")
     data: dict[str, JsonValue] = Field(default_factory=dict)
     steps: tuple[StepRecord, ...] = ()
+    plan: Plan | None = Field(
+        default=None,
+        description="The model's plan as it stood at the end; None if it never sent one. Earlier "
+        "versions are in the decisions of the steps that set them.",
+    )
     final_url: str | None = None
     duration_ms: int = Field(ge=0)
     verdict: GoalVerdict | None = Field(
@@ -176,6 +182,7 @@ class _Run:
         self.max_failures = settings.max_consecutive_failures
         self.goal_retries_left = settings.max_goal_retries
         self.steps: list[StepRecord] = []
+        self.plan: Plan | None = None
         self.failures_in_a_row = 0
         self.last_rejected: StepRecord | None = None
         self.started = time.perf_counter()
@@ -200,6 +207,7 @@ class _Run:
                 goal=self.goal,
                 observation=observation,
                 history=tuple(self.steps),
+                plan=self.plan,
                 step=index,
                 max_steps=self.max_steps,
             )
@@ -304,6 +312,9 @@ class _Run:
         self, index: int, decision: ActDecision, observation: PageObservation
     ) -> PageObservation | None:
         """Perform the action and record the step; return the page as it is afterwards."""
+        self.plan = update_plan(
+            self.plan, steps=decision.plan, position=decision.plan_step, at_step=index
+        )
         session = self.agent._session
         try:
             outcome = await self.agent._executor.perform(decision.action, observation)
@@ -386,6 +397,7 @@ class _Run:
             answer=answer,
             data=data or {},
             steps=tuple(self.steps),
+            plan=self.plan,
             final_url=url,
             duration_ms=round((time.perf_counter() - self.started) * 1000),
             verdict=verdict,

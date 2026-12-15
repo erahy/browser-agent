@@ -14,7 +14,8 @@ they show what a correct run looks like. Three of them show a recovery:
 - ``wait-for-delayed-results`` reads a results list before the page has rendered it, gets that
   claim rejected, waits for the list and reads it again.
 - ``fix-shipping-form-error`` submits a form with a required field left empty, reads the
-  validation error from the page, fills the field the error names and submits again.
+  validation error from the page, fills the field the error names and submits again. It also
+  replaces its plan when the error shows that the first one no longer fits.
 """
 
 import re
@@ -44,26 +45,33 @@ class Scenario:
     """Builds fresh steps for a :class:`ScriptedDecisionModel` that solves the scenario."""
 
 
-def _fill(label: str, text: str) -> ScriptedStep:
+def _planned(
+    step: Callable[[DecisionContext], ActDecision], on: int, plan: tuple[str, ...] | None = None
+) -> ScriptedStep:
+    """``step`` as work on plan step ``on``; with ``plan``, the decision also sets the plan."""
+    return lambda ctx: step(ctx).model_copy(update={"plan": plan, "plan_step": on})
+
+
+def _fill(label: str, text: str) -> Callable[[DecisionContext], ActDecision]:
     return lambda ctx: ActDecision(
         action=FillAction(agent_id=element_id(ctx, label=label), text=text),
         reason=f"enter {text!r} in {label}",
     )
 
 
-def _check_box(label: str) -> ScriptedStep:
+def _check_box(label: str) -> Callable[[DecisionContext], ActDecision]:
     return lambda ctx: ActDecision(
         action=CheckAction(agent_id=element_id(ctx, label=label)), reason=f"tick {label}"
     )
 
 
-def _submit(button: str, reason: str) -> ScriptedStep:
+def _submit(button: str, reason: str) -> Callable[[DecisionContext], ActDecision]:
     return lambda ctx: ActDecision(
         action=SubmitAction(agent_id=element_id(ctx, name=button, tag="button")), reason=reason
     )
 
 
-def _submit_search() -> ScriptedStep:
+def _submit_search() -> Callable[[DecisionContext], ActDecision]:
     return _submit("Search", "run the search")
 
 
@@ -117,7 +125,7 @@ def _wait_for(text: str, *, timeout_ms: int) -> Callable[[DecisionContext], ActD
 _FORM_ERROR = re.compile(r"Error: (.+?) (?:is required|must be 5 digits)\.")
 
 
-def _fix_reported_field(values: dict[str, str]) -> ScriptedStep:
+def _fix_reported_field(values: dict[str, str]) -> Callable[[DecisionContext], ActDecision]:
     """Fill the field the page's validation error names, with the value the goal gives for it."""
 
     def decide(ctx: DecisionContext) -> ActDecision:
@@ -199,7 +207,15 @@ SEARCH_BY_PROCESSOR = Scenario(
         page_text=("2 results", "Lumen 13", "Lumen 15 Studio"),
         data={"count": 2, "models": ["Lumen 13", "Lumen 15 Studio"]},
     ),
-    scripted_solution=lambda: [_fill("Keywords", "Ryzen"), _submit_search(), _finish_with_results],
+    scripted_solution=lambda: [
+        _planned(
+            _fill("Keywords", "Ryzen"),
+            on=1,
+            plan=("Enter Ryzen as the keyword", "Run the search", "Report the result count"),
+        ),
+        _planned(_submit_search(), on=2),
+        _finish_with_results,
+    ],
 )
 
 FILTER_BY_PRICE_AND_STOCK = Scenario(
@@ -295,14 +311,23 @@ FIX_SHIPPING_FORM_ERROR = Scenario(
         },
     ),
     # The first submit leaves the postal code empty, so the form stays on step 1 and shows an
-    # error. The next step reads which field the error names, fills it and submits again.
+    # error. The next step reads which field the error names, fills it and submits again, with a
+    # new plan, because the old one has no step for correcting the form.
     scripted_solution=lambda: [
-        _fill("Full name", SHIPPING_ADDRESS["Full name"]),
-        _fill("Street address", SHIPPING_ADDRESS["Street address"]),
-        _fill("City", SHIPPING_ADDRESS["City"]),
-        _submit("Continue", "go to the confirmation step"),
-        _fix_reported_field(SHIPPING_ADDRESS),
-        _submit("Continue", "submit the corrected form"),
+        _planned(
+            _fill("Full name", SHIPPING_ADDRESS["Full name"]),
+            on=1,
+            plan=("Fill in the address", "Continue to the confirmation", "Report the address"),
+        ),
+        _planned(_fill("Street address", SHIPPING_ADDRESS["Street address"]), on=1),
+        _planned(_fill("City", SHIPPING_ADDRESS["City"]), on=1),
+        _planned(_submit("Continue", "go to the confirmation step"), on=2),
+        _planned(
+            _fix_reported_field(SHIPPING_ADDRESS),
+            on=1,
+            plan=("Correct the field the form reported", "Continue again", "Report the address"),
+        ),
+        _planned(_submit("Continue", "submit the corrected form"), on=2),
         _finish_with_shipping,
     ],
 )

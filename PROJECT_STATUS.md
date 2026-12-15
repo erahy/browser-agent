@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-14 (session 8)
+Last updated: 2026-12-15 (session 9)
 
 ## Objective
 
@@ -24,7 +24,8 @@ src/browser_agent/
   decision/         Decision (act / finish / ask_human), DecisionContext, StepRecord,
                     DecisionModel protocol, parse_decision, prompt rendering,
                     openai_compat.py (OpenAI-compatible /chat/completions DecisionModel),
-                    ScriptedDecisionModel + element_id (deterministic, not an LLM)
+                    ScriptedDecisionModel + element_id (deterministic, not an LLM);
+                    plan.py: Plan (steps, current, revision) and update_plan, the model's own notes
   agent/            BrowserAgent.run(goal, start_url): observe -> decide -> perform -> record,
                     step budget, consecutive-failure limit, CAPTCHA hand-off; AgentRun with an
                     optional GoalVerdict
@@ -66,7 +67,7 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 3 | Playwright integration | Done |
 | 4 | Page observation | Done (main frame only) |
 | 5 | Browser action abstraction | Done (click, fill, select, check/uncheck, scroll, submit, press, navigate, back, wait) |
-| 6 | Goal and task planning | Partial (per-step decisions via DecisionModel; no explicit up-front plan; OpenAI-compatible provider in code, not run live) |
+| 6 | Goal and task planning | Done in code (per-step decisions; plans written with the first action, shown back each turn, revisable; OpenAI-compatible provider); not run with a live model |
 | 7 | Action execution loop | Done (observe -> decide -> act -> record, step budget, failure limit; scripted model only) |
 | 8 | State verification | Done for actions (change report) and goals (GoalCheck verdicts); no LLM judge for open-ended goals |
 | 9 | DOM-based interaction | Done (data-agent-id targeting with live pre-checks) |
@@ -74,7 +75,7 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run) |
 | 13 | Reproducible demo scenarios | Partial (6 scenarios with checks and scripted solutions, three with a recovery: rejected finish, late content, form validation error; `python -m browser_agent.demo`; no layout-change scenario) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0008; no Docker) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0009; no Docker) |
 
 Delivery schedule position: Week 2 (Core functionality, Dec 10–16). Ahead of plan (goal
 verification was planned for Week 4). The OpenAI-compatible provider exists and drives a real
@@ -133,14 +134,28 @@ or a key.
   finish from the page) and `fix-shipping-form-error` (reads the page's error line, fills the field
   it names, resubmits). Demo 6 of 6. 45 new tests (23 in real Chromium), ADR 0008.
 
+- 2026-12-15: plans (`decision/plan.py`): optional `plan` and `plan_step` on `act` decisions, kept by
+  the loop, rendered with the current step marked plus a reminder after a failed step, revised by
+  sending new steps; `AgentRun.plan`, `RunTrace.plan` (older traces still load) and a demo output
+  line. A wrong `plan_step` is ignored, never a failed step. `search-by-processor` and
+  `fix-shipping-form-error` send plans, the latter revises its plan after the form error. 26 new
+  tests (4 in real Chromium), ADR 0009.
+
 ## Remaining tasks
 
 - A live run of the scenarios with a real model (Ollama not installed here, no API key).
-- Explicit planning, recovery strategies, a trace viewer.
+- Recovery strategies, a trace viewer.
 - A changed-layout demo scenario (element moved or renamed after the first observation).
 - Docker setup.
 
 ## Known bugs and limitations
+
+- Plans are the model's notes: progress is what it claims, nothing compares actions with the plan,
+  and only a failed step (not a successful one with a bad effect) triggers the reminder to revise.
+  Whether plans help a real model is unmeasured. Plan and reason text are traced unmasked.
+- The demo prints model answers as they are: with `--model openai_compat` and an output encoding that
+  lacks a character (a Windows pipe), it can end in a `UnicodeEncodeError` after the runs. The traces
+  are already written by then. Fixed in the other two repositories on 2026-12-15, not here yet.
 
 - `wait` sees only the main frame's visible text; the mid-wait CAPTCHA check looks for CAPTCHA
   elements only (script- or iframe-only challenges are caught by the observations before and
@@ -186,6 +201,11 @@ or a key.
 
 ## Test status
 
+2026-12-15: `pytest` 323 passed (94 real headless Chromium tests; the plan and scenario tests passed
+3 more runs in a row); `ruff check`, `ruff format --check`, `mypy src` (strict, 30 source files)
+clean; `python -m browser_agent.demo` exits 0 with 6 of 6 goal checks met. No live model run (no
+model server or key on this PC).
+
 2026-12-14: `pytest` 297 passed (90 real headless Chromium tests; the wait, scenario and trace
 tests passed 6 runs in a row); `ruff check`, `ruff format --check`, `mypy src` (strict, 29 source
 files) clean; `python -m browser_agent.demo` exits 0 with 6 of 6 goal checks met. No live model run
@@ -229,6 +249,8 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
   limit; `finish` is a claim.
 - ADR 0004: literal goal checks written in advance, three verdicts with failure first, verdict
   kept apart from run status, scenarios in the package with scripted solutions.
+- ADR 0009: the plan travels on the `act` decision (no separate planning call), is a note and never a
+  program, and a bookkeeping mistake in it never costs an action; `format_version` stays 1.
 - ADR 0008: `wait` takes an expected text rather than an element id and reports whether it appeared;
   a missed condition is data, not an exception or a hand-off; long requests are capped, not
   rejected; a wait is refused on a CAPTCHA page so it cannot be used to sit one out.
@@ -241,19 +263,19 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Recommended next tasks
 
-1. Explicit up-front planning: a short plan produced with the first decision, kept on the run, shown
-   in later prompts and in the trace, revisable after a failed step.
-2. A changed-layout scenario (the target moves or is renamed between observations) to exercise
-   stale-id recovery end to end.
-3. A live run of the six scenarios with Ollama once it is installed with a model pulled (user
-   action).
-4. Stop the run on a login wall in the loop instead of relying on the model choosing `ask_human`.
+1. A changed-layout scenario (the target moves or is renamed between observations) to exercise
+   stale-id recovery end to end, with a plan revision.
+2. Print demo output safely when the console encoding lacks a character (see Known bugs).
+3. Stop the run on a login wall in the loop instead of relying on the model choosing `ask_human`.
+4. A command that runs any goal on any start URL with the configured model, not only the scenarios.
+5. A live run of the six scenarios with Ollama once it is installed with a model pulled (user
+   action), with and without plans.
 
 ## Exact next step
 
-Add planning to the decision layer: a `Plan` model (ordered short steps, current step index), an
-optional `plan` field on the decision the model may set on its first turn and revise later, stored
-on `AgentRun`, rendered into `DecisionContext` prompts (with the step it believes it is on) and
-written to `run.json` (bump the trace `format_version`). `ScriptedDecisionModel` scenarios gain
-plans; tests cover parsing, prompt rendering, plan revision after a failed step, and that a run
-without a plan behaves exactly as today.
+Add `demo_site/moving.html`: a catalog whose script re-renders the list shortly after load, so the
+"Details" control the agent saw first is replaced by one with another label and position. Add the
+scenario `recover-from-changed-layout`: its scripted solution clicks the old id, gets
+`element_not_found`, revises its plan, finds the new control in the fresh observation and reads the
+result. Assert that the failed step is recorded, that no wrong element was clicked, and that the
+goal check is met. Then fix the demo's output encoding (item 2) with a test.

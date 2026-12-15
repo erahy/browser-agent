@@ -3,6 +3,8 @@
 The rendering is compact (one line per element) and deterministic, so prompts can be compared in
 tests and token use stays predictable. Masked values are never shown, only marked as masked.
 
+A plan the model sent earlier is shown back to it, with the step it said it is on.
+
 When the goal check rejected a ``finish`` claim, the context gets a section saying so, with the
 feedback of each unmet criterion: what went wrong, never the expected value.
 """
@@ -15,6 +17,7 @@ from browser_agent.decision.models import (
     FinishDecision,
     StepRecord,
 )
+from browser_agent.decision.plan import Plan
 from browser_agent.observation.models import InteractiveElement, PageObservation
 
 SYSTEM_PROMPT = """\
@@ -27,6 +30,11 @@ Answer with exactly one JSON decision:
 - {"kind": "finish", "answer": "...", "data": {...}} when the goal is achieved;
 - {"kind": "ask_human", "reason": "..."} when you need a human: a login, a CAPTCHA, payment \
 or personal details, or information only the user has.
+
+With your first action also send "plan", a list of a few short steps toward the goal, and with \
+every action "plan_step", the number of the step it works on. You will see the plan again each \
+turn. Leave "plan" out after that, unless what you found means the plan has to change; then send \
+the new one.
 
 Never try to get past a CAPTCHA, a login or another access control yourself. Check the result \
 of each action in the next observation before you rely on it. If the page is still loading \
@@ -121,18 +129,34 @@ def render_rejection(step: StepRecord) -> str:
     return "\n".join(lines)
 
 
+def render_plan(plan: Plan, *, last_step_failed: bool = False) -> str:
+    """The plan with the current step marked, and a nudge to rethink it after a failed step."""
+    origin = "made" if plan.revision == 1 else "revised"
+    lines = [f"Your plan ({origin} at step {plan.set_at_step}; > marks the step you are on):"]
+    for number, step in enumerate(plan.steps, start=1):
+        lines.append(f"{'>' if number == plan.current else ' '} {number}. {step}")
+    if last_step_failed:
+        lines.append("The last step failed. If the plan no longer fits, send a new one.")
+    return "\n".join(lines)
+
+
 def render_context(context: DecisionContext, *, history_steps: int = DEFAULT_HISTORY_STEPS) -> str:
-    """The user message for one decision: goal, recent steps, a rejected claim, the page."""
+    """The user message for one decision: goal, plan, recent steps, a rejected claim, the page."""
     recent = context.history[-history_steps:] if history_steps > 0 else ()
     omitted = len(context.history) - len(recent)
     history = [render_step(step) for step in recent]
     if omitted:
         history.insert(0, f"({omitted} earlier step(s) omitted)")
     rejected = context.rejected_finish
+    plan: list[str] = []
+    if context.plan is not None:
+        failed = bool(context.history) and context.history[-1].failed
+        plan = ["", render_plan(context.plan, last_step_failed=failed)]
     return "\n".join(
         [
             f"Goal: {context.goal}",
             f"Step {context.step} of at most {context.max_steps}.",
+            *plan,
             "",
             "Steps so far:",
             *(history or ["(none)"]),
