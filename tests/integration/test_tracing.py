@@ -4,7 +4,9 @@ The decision models are ScriptedDecisionModel (deterministic replay, not an LLM)
 """
 
 import asyncio
+import io
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,11 +23,13 @@ from browser_agent.decision import (
     element_id,
 )
 from browser_agent.demo_server import DemoServer
+from browser_agent.evaluation import GoalCheck
 from browser_agent.scenarios import (
     PRICE_FROM_PRODUCT_PAGE,
     SCENARIOS,
     SEARCH_BY_PROCESSOR,
     WAIT_FOR_DELAYED_RESULTS,
+    Scenario,
 )
 from browser_agent.tracing import FINAL_SCREENSHOT, MASK, RUN_FILE, RunTrace
 
@@ -140,7 +144,8 @@ def test_demo_runs_every_scenario_and_reports_where_traces_are(
     assert "  rejected claim at step 1: The Aero 16 Pro costs $1,499." in output
     assert "    failed: data['price'] == '$1,349' (got '$1,499')" in output
     assert "  rejected claim at step 3: 0 matching laptop(s): none" in output
-    assert "[6/6] fix-shipping-form-error" in output
+    assert "[6/7] fix-shipping-form-error" in output
+    assert "  failed step 2: element_not_found: " in output
 
 
 async def test_a_rejected_claim_and_the_retry_are_in_run_json(
@@ -235,3 +240,26 @@ async def test_a_timed_out_wait_is_a_failed_step_in_run_json(
     assert step["result"]["wait"]["condition_met"] is False
     assert step["result"]["wait"]["waited_ms"] >= 300
     assert step["screenshot"] == "step-001.png"
+
+
+def test_demo_output_survives_a_stream_that_cannot_encode_the_answer(
+    demo_server: DemoServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = "cost ≥ 5 万"
+    odd = Scenario(
+        name="odd-answer",
+        goal="Report something this console cannot print.",
+        start_path="index.html",
+        check=GoalCheck(answer_text=(answer,)),
+        scripted_solution=lambda: [FinishDecision(answer=answer)],
+    )
+    raw = io.BytesIO()
+    stdout = io.TextIOWrapper(raw, encoding="cp1252")
+    monkeypatch.setattr(demo, "SCENARIOS", (odd,))
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    exit_code = demo.main(["--trace-dir", str(tmp_path), "--site", str(demo_server.root)])
+
+    stdout.flush()
+    assert exit_code == 0
+    assert b"answer:  cost \\u2265 5 \\u4e07" in raw.getvalue()

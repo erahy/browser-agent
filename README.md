@@ -8,7 +8,7 @@ The browser layer, page observation, the action layer and the observe → decide
 exist. Decisions come from a deterministic scripted model (tests and the default demo) or from
 an OpenAI-compatible chat-completions server such as a local Ollama (see
 [Using a real model](#using-a-real-model); not yet run against a live server). A finished run can be verified against a goal check written in advance, and
-six reproducible demo scenarios use it. A `finish` claim that fails the check can be sent back to
+seven reproducible demo scenarios use it. A `finish` claim that fails the check can be sent back to
 the model (bounded by `BROWSER_AGENT_MAX_GOAL_RETRIES`) so it keeps working. Runs can be traced to
 disk (`run.json` plus a screenshot per step), and `python -m browser_agent.demo` runs every
 scenario with tracing. The model can write a short plan, see it again each turn and revise it. A
@@ -120,8 +120,8 @@ strategies beyond "tell the model what failed" are not built.
   [docs/adr/0007-goal-verdict-recovery.md](docs/adr/0007-goal-verdict-recovery.md).
 - **Demo scenarios** (`browser_agent.scenarios`): `search-by-processor`,
   `filter-by-price-and-stock`, `extract-detail-specs`, `price-from-product-page`,
-  `wait-for-delayed-results` and `fix-shipping-form-error`, each a goal, a start page and a
-  `GoalCheck`, plus a scripted solution that reads its answer from the observed page. Three of
+  `wait-for-delayed-results`, `fix-shipping-form-error` and `recover-from-changed-layout`, each a goal, a start page and a
+  `GoalCheck`, plus a scripted solution that reads its answer from the observed page. Four of
   the solutions run into a problem once and recover:
   - `price-from-product-page` first answers from the catalog (list price $1,499), gets that claim
     rejected, then opens the product page and reports the sale price ($1,349).
@@ -132,6 +132,10 @@ strategies beyond "tell the model what failed" are not built.
     postal code empty. The page stays on step 1 and shows "Error: Postal code is required."; the
     solution reads which field the error names, fills it, submits again and reports the
     confirmation step.
+  - `recover-from-changed-layout` ticks a filter that redraws a list with new buttons, then
+    clicks a button it saw before. The click is refused (`element_not_found`) and nothing is
+    opened; the solution finds the laptop's new button, under a new plan, and reads the
+    specs. See [docs/adr/0010-changed-layout-scenario.md](docs/adr/0010-changed-layout-scenario.md).
 - **Run traces** (`browser_agent.tracing`): `BrowserAgent(session, model, trace_dir=...)` writes
   each run to its own folder (`<UTC start>-<goal slug>`): a PNG after every recorded step,
   `final.png`, and `run.json` (goal, start URL, model name, status, answer and data, verdict with
@@ -146,7 +150,8 @@ strategies beyond "tell the model what failed" are not built.
   click), and a page with a CAPTCHA marker. The catalog shows list prices; the Aero 16 Pro page
   shows a sale price. `slow-search.html` is a search whose results are rendered by a timer 1.2 s
   after the page loads, and `shipping.html` is a two-step shipping form with client-side
-  validation that sends nothing anywhere. `browser_agent.demo_server.DemoServer` serves it on
+  validation that sends nothing anywhere. `stock-list.html` draws its list again, with other
+  buttons and another order, when it is filtered. `browser_agent.demo_server.DemoServer` serves it on
   an ephemeral `127.0.0.1` port from a background thread.
 
 Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/0001-architecture-and-observation-model.md),
@@ -157,7 +162,8 @@ Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/000
 [docs/adr/0006-openai-compatible-provider.md](docs/adr/0006-openai-compatible-provider.md),
 [docs/adr/0007-goal-verdict-recovery.md](docs/adr/0007-goal-verdict-recovery.md),
 [docs/adr/0008-wait-action-and-recovery-scenarios.md](docs/adr/0008-wait-action-and-recovery-scenarios.md),
-[docs/adr/0009-model-written-plans.md](docs/adr/0009-model-written-plans.md).
+[docs/adr/0009-model-written-plans.md](docs/adr/0009-model-written-plans.md),
+[docs/adr/0010-changed-layout-scenario.md](docs/adr/0010-changed-layout-scenario.md).
 
 ## Planned (not built yet)
 
@@ -165,7 +171,6 @@ Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/000
   a mocked HTTP transport so far), and providers with native APIs.
 - Recovery strategies beyond feeding failures back to the model.
 - A trace viewer (traces are files only: `run.json` and PNGs).
-- More demo-site scenarios (changed layouts).
 
 ## Setup
 
@@ -203,7 +208,7 @@ visits an external website.
 
 `python -m browser_agent.demo` starts the local demo site, runs every scenario with its scripted
 solution in headless Chromium (one browser session), traces each run under `--trace-dir`
-(default `traces/`, git-ignored) and prints the goal, steps, run status, any finish claim the
+(default `traces/`, git-ignored) and prints the goal, steps, run status, failed steps, any finish claim the
 goal check rejected (with the criteria that failed), the final verdict and the trace folder. The
 exit code is 0 when every goal check is met, 1 otherwise. `--headed` shows the browser; other
 settings come from `BROWSER_AGENT_*` / `.env`. The decisions are scripted
@@ -214,52 +219,52 @@ not model quality.
 .venv\Scripts\python -m browser_agent.demo --trace-dir C:\tmp\traces
 ```
 
-Output of a real run (2026-12-15, stdout; the loop also logs the two rejected steps as
+Output of a real run (2026-12-16, stdout; the loop also logs the three failed steps as
 warnings on stderr):
 
 ```text
 Scripted demo: each scenario is solved by ScriptedDecisionModel, a fixed replay of steps, not an LLM.
-Demo site: http://127.0.0.1:58110/
+Demo site: http://127.0.0.1:62826/
 Traces:    C:\tmp\traces
 
-[1/6] search-by-processor
+[1/7] search-by-processor
   goal:    Find the laptops with an AMD Ryzen processor and report how many there are.
   steps:   3
   status:  finished
   plan:    3 steps (made at step 1), last on 2
   verdict: met (all 6 criteria passed)
   answer:  2 matching laptop(s): Lumen 13, Lumen 15 Studio
-  trace:   C:\tmp\traces\20261215T083009Z-find-the-laptops-with-an-amd-ryzen
+  trace:   C:\tmp\traces\20261216T082529Z-find-the-laptops-with-an-amd-ryzen
 
-[2/6] filter-by-price-and-stock
+[2/7] filter-by-price-and-stock
   goal:    Find the laptops that cost at most $1,000 and are in stock.
   steps:   4
   status:  finished
   verdict: met (all 5 criteria passed)
   answer:  1 matching laptop(s): Aero 14
-  trace:   C:\tmp\traces\20261215T083012Z-find-the-laptops-that-cost-at-most-1-000
+  trace:   C:\tmp\traces\20261216T082529Z-find-the-laptops-that-cost-at-most-1-000
 
-[3/6] extract-detail-specs
+[3/7] extract-detail-specs
   goal:    Open the Terra 14 Rugged product page and report its processor, memory and weight.
   steps:   2
   status:  finished
   verdict: met (all 6 criteria passed)
   answer:  Terra 14 Rugged: processor Intel Core i5-1345U, memory 16 GB, weight 2.2 kg
-  trace:   C:\tmp\traces\20261215T083012Z-open-the-terra-14-rugged-product-page
+  trace:   C:\tmp\traces\20261216T082530Z-open-the-terra-14-rugged-product-page
 
-[4/6] price-from-product-page
+[4/7] price-from-product-page
   goal:    Find the current price of the Aero 16 Pro, as shown on its product page.
   steps:   3
   status:  finished
   rejected claim at step 1: The Aero 16 Pro costs $1,499.
-    failed: url matches //laptops/aero-16-pro\.html$/ (final url is http://127.0.0.1:58110/index.html)
+    failed: url matches //laptops/aero-16-pro\.html$/ (final url is http://127.0.0.1:62826/index.html)
     failed: answer mentions '$1,349' (not found in the answer)
     failed: data['price'] == '$1,349' (got '$1,499')
   verdict: met (all 5 criteria passed)
   answer:  The Aero 16 Pro costs $1,349.
-  trace:   C:\tmp\traces\20261215T083012Z-find-the-current-price-of-the-aero-16
+  trace:   C:\tmp\traces\20261216T082530Z-find-the-current-price-of-the-aero-16
 
-[5/6] wait-for-delayed-results
+[5/7] wait-for-delayed-results
   goal:    Search the warehouse for Fieldcraft laptops and report how many there are.
   steps:   5
   status:  finished
@@ -271,18 +276,28 @@ Traces:    C:\tmp\traces
     failed: data['models'] == ['Terra 14 Rugged', 'Pico 12'] (got [])
   verdict: met (all 6 criteria passed)
   answer:  2 matching laptop(s): Terra 14 Rugged, Pico 12
-  trace:   C:\tmp\traces\20261215T083013Z-search-the-warehouse-for-fieldcraft
+  trace:   C:\tmp\traces\20261216T082530Z-search-the-warehouse-for-fieldcraft
 
-[6/6] fix-shipping-form-error
+[6/7] fix-shipping-form-error
   goal:    Enter the shipping address Test Recipient, 1 Example Street, Sampletown, postal code 00000, and continue to the confirmation step.
   steps:   7
   status:  finished
   plan:    3 steps (revision 2, made at step 5), last on 2
   verdict: met (all 7 criteria passed)
   answer:  Shipping confirmed for Test Recipient, 1 Example Street, Sampletown 00000.
-  trace:   C:\tmp\traces\20261215T083015Z-enter-the-shipping-address-test
+  trace:   C:\tmp\traces\20261216T082532Z-enter-the-shipping-address-test
 
-6 of 6 scenario goal checks met.
+[7/7] recover-from-changed-layout
+  goal:    On the stock list, show only laptops in stock, then open the Lumen 15 Studio and report its processor and memory.
+  steps:   4
+  status:  finished
+  plan:    2 steps (revision 2, made at step 3), last on 1
+  failed step 2: element_not_found: Cannot click e8: no element has this id in the page any more.
+  verdict: met (all 5 criteria passed)
+  answer:  The Lumen 15 Studio is in stock: AMD Ryzen 7 8845HS, 32 GB.
+  trace:   C:\tmp\traces\20261216T082532Z-on-the-stock-list-show-only-laptops-in
+
+7 of 7 scenario goal checks met.
 ```
 
 In scenario 4 the first claim was read from the catalog, which shows list prices; the goal check
@@ -291,7 +306,8 @@ with the sale price. In scenario 5 the first claim was made while the page still
 "Searching the warehouse..."; after the rejection the run waited for the result count (step 4, a
 `wait` action) and read the two results. In scenario 6 no step failed: the first submit (step 4)
 left the page on step 1 with "Error: Postal code is required.", step 5 filled the field the
-error names, under a new plan, and step 6 submitted again.
+error names, under a new plan, and step 6 submitted again. In scenario 7 step 2 clicked a button
+that the filter had already replaced; the click was refused and step 3 clicked the new one.
 
 Each trace folder holds `step-001.png` ... `step-NNN.png`, `final.png` and `run.json`. A step in
 `run.json` is the agent's `StepRecord` plus its screenshot:

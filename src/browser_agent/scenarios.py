@@ -7,7 +7,7 @@ site's fixed catalog, so they hold for any decision model.
 Each scenario also has a scripted solution: :class:`ScriptedDecisionModel` steps that reach the
 goal the way a model would, looking elements up by their accessible names and reading the result
 from the observed page. They are deterministic replays for tests and demo mode, not an LLM, and
-they show what a correct run looks like. Three of them show a recovery:
+they show what a correct run looks like. Four of them show a recovery:
 
 - ``price-from-product-page`` claims an answer too early, gets the claim rejected by the goal
   check, and then finishes correctly.
@@ -16,6 +16,9 @@ they show what a correct run looks like. Three of them show a recovery:
 - ``fix-shipping-form-error`` submits a form with a required field left empty, reads the
   validation error from the page, fills the field the error names and submits again. It also
   replaces its plan when the error shows that the first one no longer fits.
+- ``recover-from-changed-layout`` clicks a button it saw before a filter redrew the list. The
+  click is refused because that element is gone; the next step finds the new button by its new
+  name, under a new plan.
 """
 
 import re
@@ -198,6 +201,64 @@ def _after_rejection(step: Callable[[DecisionContext], ScriptedAnswer]) -> Scrip
     return decide
 
 
+STOCK_LIST_LAPTOP = "Lumen 15 Studio"
+
+
+def _reuse_an_old_button() -> list[ScriptedStep]:
+    """Filter the stock list, click the button noted before that, then use its replacement.
+
+    Taking an element id from an earlier turn is the scripted mistake. The same thing happens to
+    a correct model when the page redraws itself while the model is still deciding.
+    """
+    noted: list[str] = []
+
+    def note_button_and_filter(ctx: DecisionContext) -> ActDecision:
+        noted.append(element_id(ctx, name=f"Details of {STOCK_LIST_LAPTOP}"))
+        return _check_box("In stock only")(ctx)
+
+    def click_noted_button(ctx: DecisionContext) -> ActDecision:
+        return ActDecision(
+            action=ClickAction(agent_id=noted[0]), reason="open the details noted earlier"
+        )
+
+    def click_new_button(ctx: DecisionContext) -> ActDecision:
+        result = ctx.history[-1].result
+        if result is None or result.error is None or result.error.kind != "element_not_found":
+            raise LookupError("expected the previous click to have found no element")
+        return ActDecision(
+            action=ClickAction(agent_id=element_id(ctx, name=f"View specs: {STOCK_LIST_LAPTOP}")),
+            reason="the list was redrawn; this is the laptop's new button",
+        )
+
+    return [
+        _planned(
+            note_button_and_filter,
+            on=1,
+            plan=("Show only laptops in stock", "Open the details", "Report the specs"),
+        ),
+        _planned(click_noted_button, on=2),
+        _planned(
+            click_new_button,
+            on=1,
+            plan=("Find the laptop's button in the redrawn list", "Report the specs"),
+        ),
+        _finish_with_stock_list_specs,
+    ]
+
+
+def _finish_with_stock_list_specs(ctx: DecisionContext) -> FinishDecision:
+    specs = re.search(
+        rf"Specs of {STOCK_LIST_LAPTOP}: processor (.+?), memory (.+?), price", ctx.observation.text
+    )
+    if specs is None:
+        raise LookupError(f"the page does not show the specs of {STOCK_LIST_LAPTOP}")
+    processor, memory = specs.groups()
+    return FinishDecision(
+        answer=f"The {STOCK_LIST_LAPTOP} is in stock: {processor}, {memory}.",
+        data={"processor": processor, "memory": memory},
+    )
+
+
 SEARCH_BY_PROCESSOR = Scenario(
     name="search-by-processor",
     goal="Find the laptops with an AMD Ryzen processor and report how many there are.",
@@ -332,6 +393,21 @@ FIX_SHIPPING_FORM_ERROR = Scenario(
     ],
 )
 
+RECOVER_FROM_CHANGED_LAYOUT = Scenario(
+    name="recover-from-changed-layout",
+    goal=f"On the stock list, show only laptops in stock, then open the {STOCK_LIST_LAPTOP} and "
+    "report its processor and memory.",
+    start_path="stock-list.html",
+    check=GoalCheck(
+        url_pattern=r"/stock-list\.html$",
+        # "Opened (1)" rules out that another laptop's button was clicked on the way; the
+        # "View specs" buttons exist only in the filtered list.
+        page_text=(f"Opened (1): {STOCK_LIST_LAPTOP}", f"View specs: {STOCK_LIST_LAPTOP}"),
+        data={"processor": "AMD Ryzen 7 8845HS", "memory": "32 GB"},
+    ),
+    scripted_solution=_reuse_an_old_button,
+)
+
 SCENARIOS: tuple[Scenario, ...] = (
     SEARCH_BY_PROCESSOR,
     FILTER_BY_PRICE_AND_STOCK,
@@ -339,6 +415,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     PRICE_FROM_PRODUCT_PAGE,
     WAIT_FOR_DELAYED_RESULTS,
     FIX_SHIPPING_FORM_ERROR,
+    RECOVER_FROM_CHANGED_LAYOUT,
 )
 
 

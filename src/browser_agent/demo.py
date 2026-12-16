@@ -2,8 +2,8 @@
 
 ``python -m browser_agent.demo [--trace-dir traces] [--model scripted|openai_compat]`` starts the
 local demo site, runs each scenario in :mod:`browser_agent.scenarios` in headless Chromium and
-prints the goal, the number of steps, the run status, any finish claim the goal check rejected
-(with the criteria that failed), the final goal verdict and the trace folder.
+prints the goal, the number of steps, the run status, the steps that failed, any finish claim the
+goal check rejected (with the criteria that failed), the final goal verdict and the trace folder.
 
 By default the decisions come from :class:`ScriptedDecisionModel`, a deterministic replay, not a
 language model. With ``--model openai_compat`` they come from an OpenAI-compatible server
@@ -14,6 +14,7 @@ when the model server is not configured or cannot be reached.
 
 import argparse
 import asyncio
+import io
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -106,6 +107,11 @@ def format_run(position: str, scenario: Scenario, run: AgentRun) -> str:
             f"  plan:    {len(plan.steps)} steps ({origin} at step {plan.set_at_step}), "
             f"last on {plan.current}"
         )
+    lines += [
+        f"  failed step {step.index}: {step.error}"
+        for step in run.steps
+        if step.failed and not step.rejected_finish
+    ]
     for step in run.rejected_finishes:
         claim = step.decision.answer if isinstance(step.decision, FinishDecision) else ""
         lines.append(f"  rejected claim at step {step.index}: {claim}")
@@ -146,6 +152,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--headed", action="store_true", help="show the browser window")
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        # Model answers can hold characters a Windows console or pipe encoding lacks; print an
+        # escape sequence instead of failing after the runs are done.
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
 
     settings = BrowserSettings()
     if args.headed:

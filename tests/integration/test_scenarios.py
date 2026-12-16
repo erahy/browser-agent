@@ -23,6 +23,7 @@ from browser_agent.scenarios import (
     EXTRACT_DETAIL_SPECS,
     FIX_SHIPPING_FORM_ERROR,
     PRICE_FROM_PRODUCT_PAGE,
+    RECOVER_FROM_CHANGED_LAYOUT,
     SCENARIOS,
     SEARCH_BY_PROCESSOR,
     WAIT_FOR_DELAYED_RESULTS,
@@ -59,7 +60,8 @@ async def test_scripted_solution_meets_the_goal(
     assert run.verdict is not None
     assert run.verdict.status == "met", run.verdict.reason
     assert run.goal_met
-    assert all(not step.failed or step.rejected_finish for step in run.steps)
+    failed = [step for step in run.steps if step.failed and not step.rejected_finish]
+    assert len(failed) == (1 if scenario is RECOVER_FROM_CHANGED_LAYOUT else 0)
 
 
 async def test_search_result_is_read_from_the_page(
@@ -310,7 +312,7 @@ async def test_finishing_on_the_shipping_error_is_not_met(
     assert "page shows 'Shipping confirmed'" in failed
 
 
-@pytest.mark.parametrize("path", ["slow-search.html", "shipping.html"])
+@pytest.mark.parametrize("path", ["slow-search.html", "shipping.html", "stock-list.html"])
 async def test_new_demo_pages_raise_no_human_hand_off_signals(
     session: BrowserSession, demo_server: DemoServer, path: str
 ) -> None:

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Stock list - Laptop Shop (demo)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <span class="brand">Laptop Shop (demo)</span>
+    <nav>
+      <a href="index.html">Catalog</a>
+      <a href="search.html">Search</a>
+      <a href="account.html">Account</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Stock list</h1>
+    <p class="muted">The filtered list is drawn as cards, cheapest first, with its own buttons.</p>
+    <label><input id="in-stock" type="checkbox"> In stock only</label>
+    <div id="list"></div>
+    <p id="specs" role="status"></p>
+    <p id="opened"></p>
+  </main>
+  <script>
+    const LAPTOPS = [
+      {name: "Aero 14", price: 899, cpu: "Intel Core Ultra 5 125H", ram_gb: 16, in_stock: true},
+      {name: "Aero 16 Pro", price: 1499, cpu: "Intel Core Ultra 7 155H", ram_gb: 32, in_stock: true},
+      {name: "Lumen 13", price: 749, cpu: "AMD Ryzen 5 7640U", ram_gb: 16, in_stock: false},
+      {name: "Lumen 15 Studio", price: 1299, cpu: "AMD Ryzen 7 8845HS", ram_gb: 32, in_stock: true},
+      {name: "Terra 14 Rugged", price: 1099, cpu: "Intel Core i5-1345U", ram_gb: 16, in_stock: true},
+      {name: "Pico 12", price: 549, cpu: "Intel N200", ram_gb: 8, in_stock: false},
+    ];
+    const list = document.getElementById("list");
+    const opened = [];
+    const openSpecs = (lap) => {
+      opened.push(lap.name);
+      document.getElementById("specs").textContent =
+        `Specs of ${lap.name}: processor ${lap.cpu}, memory ${lap.ram_gb} GB, price $${lap.price}.`;
+      document.getElementById("opened").textContent = `Opened (${opened.length}): ${opened.join(", ")}`;
+    };
+    const specsButton = (lap, label) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.addEventListener("click", () => openSpecs(lap));
+      return button;
+    };
+    const drawTable = () => {
+      const table = document.createElement("table");
+      for (const lap of LAPTOPS) {
+        const row = table.insertRow();
+        row.insertCell().textContent = lap.name;
+        row.insertCell().textContent = lap.in_stock ? "In stock" : "Out of stock";
+        row.insertCell().append(specsButton(lap, `Details of ${lap.name}`));
+      }
+      list.replaceChildren(table);
+    };
+    const drawCards = () => {
+      const shown = LAPTOPS.filter((lap) => lap.in_stock).sort((a, b) => a.price - b.price);
+      list.replaceChildren(
+        ...shown.map((lap) => {
+          const card = document.createElement("article");
+          const title = document.createElement("h2");
+          title.textContent = lap.name;
+          card.append(title, specsButton(lap, `View specs: ${lap.name}`));
+          return card;
+        }),
+      );
+    };
+    // Every redraw makes new elements, so a control seen before it is gone for good.
+    const filter = document.getElementById("in-stock");
+    const draw = () => (filter.checked ? drawCards() : drawTable());
+    filter.addEventListener("change", draw);
+    draw();
+  </script>
+</body>
+</html>

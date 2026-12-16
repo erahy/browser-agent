@@ -188,7 +188,7 @@ class TestVerifyGoal:
 class TestScenarios:
     def test_names_are_unique_and_looked_up(self) -> None:
         names = [s.name for s in SCENARIOS]
-        assert len(names) == len(set(names)) == 6
+        assert len(names) == len(set(names)) == 7
         assert scenario("extract-detail-specs").start_path == "index.html"
 
     def test_unknown_name_lists_the_known_ones(self) -> None:

@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-15 (session 9)
+Last updated: 2026-12-16 (session 10)
 
 ## Objective
 
@@ -33,11 +33,11 @@ src/browser_agent/
                     verify_goal -> GoalVerdict (met / not_met / unverifiable, per criterion)
   tracing/          TraceWriter: per-run folder <UTC start>-<goal slug>, step-NNN.png after
                     every recorded step, final.png, run.json (RunTrace / TracedStep)
-  scenarios.py      6 demo scenarios (goal, start page, GoalCheck, scripted solution)
+  scenarios.py      7 demo scenarios (goal, start page, GoalCheck, scripted solution)
   demo.py           python -m browser_agent.demo [--model scripted|openai_compat]: all
                     scenarios, traced, exit 0/1 (2 = model server not usable)
 demo_site/          static laptop shop: catalog, 6 detail pages, search, delayed-results search,
-                    two-step shipping form, sign-in, alert, CAPTCHA marker
+                    two-step shipping form, stock list that redraws itself, sign-in, alert, CAPTCHA marker
 ```
 
 Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
@@ -74,8 +74,8 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`, bounded `wait` for late content with timeouts as data; no strategies) |
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run) |
-| 13 | Reproducible demo scenarios | Partial (6 scenarios with checks and scripted solutions, three with a recovery: rejected finish, late content, form validation error; `python -m browser_agent.demo`; no layout-change scenario) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0009; no Docker) |
+| 13 | Reproducible demo scenarios | Done (7 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; `python -m browser_agent.demo`) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0010; no Docker) |
 
 Delivery schedule position: Week 2 (Core functionality, Dec 10–16). Ahead of plan (goal
 verification was planned for Week 4). The OpenAI-compatible provider exists and drives a real
@@ -141,11 +141,16 @@ or a key.
   `fix-shipping-form-error` send plans, the latter revises its plan after the form error. 26 new
   tests (4 in real Chromium), ADR 0009.
 
+- 2026-12-16: scenario `recover-from-changed-layout` and `demo_site/stock-list.html`: an id from
+  before a redraw fails as `element_not_found`, nothing is clicked by mistake, the plan is revised
+  and the new button is found. The redraw is caused by an action, not a timer, so the scenario does
+  not depend on machine speed. The demo prints failed steps, and its output survives a console
+  encoding that lacks a character. 9 new tests (all in real Chromium), ADR 0010.
+
 ## Remaining tasks
 
 - A live run of the scenarios with a real model (Ollama not installed here, no API key).
 - Recovery strategies, a trace viewer.
-- A changed-layout demo scenario (element moved or renamed after the first observation).
 - Docker setup.
 
 ## Known bugs and limitations
@@ -153,9 +158,9 @@ or a key.
 - Plans are the model's notes: progress is what it claims, nothing compares actions with the plan,
   and only a failed step (not a successful one with a bad effect) triggers the reminder to revise.
   Whether plans help a real model is unmeasured. Plan and reason text are traced unmasked.
-- The demo prints model answers as they are: with `--model openai_compat` and an output encoding that
-  lacks a character (a Windows pipe), it can end in a `UnicodeEncodeError` after the runs. The traces
-  are already written by then. Fixed in the other two repositories on 2026-12-15, not here yet.
+- `recover-from-changed-layout` scripts both the mistake and the recovery; whether a real model
+  recovers from `element_not_found` is unmeasured. A page that keeps its nodes and only changes
+  their text is not covered by any scenario.
 
 - `wait` sees only the main frame's visible text; the mid-wait CAPTCHA check looks for CAPTCHA
   elements only (script- or iframe-only challenges are caught by the observations before and
@@ -200,6 +205,11 @@ or a key.
   (the executor still refuses to type into password fields).
 
 ## Test status
+
+2026-12-16: `pytest` 332 passed (103 real headless Chromium tests; the changed-layout and scenario
+tests passed 3 more runs in a row); `ruff check`, `ruff format --check`, `mypy src` (strict, 30
+source files) clean; `python -m browser_agent.demo` exits 0 with 7 of 7 goal checks met. No live
+model run (no model server or key on this PC).
 
 2026-12-15: `pytest` 323 passed (94 real headless Chromium tests; the plan and scenario tests passed
 3 more runs in a row); `ruff check`, `ruff format --check`, `mypy src` (strict, 30 source files)
@@ -249,6 +259,8 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
   limit; `finish` is a claim.
 - ADR 0004: literal goal checks written in advance, three verdicts with failure first, verdict
   kept apart from run status, scenarios in the package with scripted solutions.
+- ADR 0010: the changed-layout scenario redraws the page through an action instead of a timer, and
+  its check rules out a click on another laptop's button.
 - ADR 0009: the plan travels on the `act` decision (no separate planning call), is a note and never a
   program, and a bookkeeping mistake in it never costs an action; `format_version` stays 1.
 - ADR 0008: `wait` takes an expected text rather than an element id and reports whether it appeared;
@@ -263,19 +275,19 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Recommended next tasks
 
-1. A changed-layout scenario (the target moves or is renamed between observations) to exercise
-   stale-id recovery end to end, with a plan revision.
-2. Print demo output safely when the console encoding lacks a character (see Known bugs).
-3. Stop the run on a login wall in the loop instead of relying on the model choosing `ask_human`.
-4. A command that runs any goal on any start URL with the configured model, not only the scenarios.
-5. A live run of the six scenarios with Ollama once it is installed with a model pulled (user
+1. A command that runs any goal on any start URL with the configured model, not only the scenarios.
+2. Stop the run on a login wall in the loop instead of relying on the model choosing `ask_human`.
+3. GitHub Actions CI (ruff, mypy, pytest with Chromium) with a `.gitattributes` `eol=lf` rule.
+4. A live run of the seven scenarios with Ollama once it is installed with a model pulled (user
    action), with and without plans.
+5. Docker setup (building it needs Docker, which does not run on this PC at the moment).
 
 ## Exact next step
 
-Add `demo_site/moving.html`: a catalog whose script re-renders the list shortly after load, so the
-"Details" control the agent saw first is replaced by one with another label and position. Add the
-scenario `recover-from-changed-layout`: its scripted solution clicks the old id, gets
-`element_not_found`, revises its plan, finds the new control in the fresh observation and reads the
-result. Assert that the failed step is recorded, that no wrong element was clicked, and that the
-goal check is met. Then fix the demo's output encoding (item 2) with a test.
+Add `python -m browser_agent run "<goal>" --start-url URL [--trace-dir DIR] [--headed]`
+(`src/browser_agent/cli.py`, `__main__.py`): the configured `OpenAICompatDecisionModel`, the same
+`/models` check and exit code 2 as the demo, then one `BrowserAgent.run` without a goal check; print
+the status, steps, plan, answer and trace folder. Exit 0 only for `finished`, and say in the output
+that the claim is unverified because no check was given. Handle the login wall first (item 2): a run
+on an arbitrary site must stop for a human at a login, whatever the model decides. Test it as a
+process against the demo site and a scripted localhost server.
