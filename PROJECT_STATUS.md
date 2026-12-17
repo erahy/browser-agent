@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-16 (session 10)
+Last updated: 2026-12-17 (session 11)
 
 ## Objective
 
@@ -75,9 +75,13 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run) |
 | 13 | Reproducible demo scenarios | Done (7 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; `python -m browser_agent.demo`) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0010; no Docker) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0010, CI on GitHub Actions; no Docker) |
 
-Delivery schedule position: Week 2 (Core functionality, Dec 10–16). Ahead of plan (goal
+Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
+(observation, planning, action execution) are done in code; no feature work in this repo on 2026-12-17
+(CI only). Next: the login-wall stop and the general `run` command.
+
+Earlier: Week 2 (Core functionality, Dec 10–16). Ahead of plan (goal
 verification was planned for Week 4). The OpenAI-compatible provider exists and drives a real
 scenario over a mocked server; a live end-to-end run is blocked on a local model server (Ollama)
 or a key.
@@ -146,6 +150,8 @@ or a key.
   and the new button is found. The redraw is caused by an action, not a timer, so the scenario does
   not depend on machine speed. The demo prints failed steps, and its output survives a console
   encoding that lacks a character. 9 new tests (all in real Chromium), ADR 0010.
+- 2026-12-17: GitHub Actions CI (`ci.yml`: ruff, ruff format, mypy, pytest with headless Chromium
+  on Ubuntu, Python 3.12 and 3.14) and `.gitattributes` `eol=lf`; README badge. Green on the first run.
 
 ## Remaining tasks
 
@@ -205,6 +211,10 @@ or a key.
   (the executor still refuses to type into password fields).
 
 ## Test status
+
+2026-12-17: first GitHub Actions run (Ubuntu, Python 3.12 and 3.14, Chromium installed with
+`playwright install --with-deps`) passed: ruff, ruff format, mypy and all tests, browser tests
+included. Locally on the same tree: `pytest` 332 passed, ruff, ruff format and mypy clean.
 
 2026-12-16: `pytest` 332 passed (103 real headless Chromium tests; the changed-layout and scenario
 tests passed 3 more runs in a row); `ruff check`, `ruff format --check`, `mypy src` (strict, 30
@@ -277,10 +287,9 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 1. A command that runs any goal on any start URL with the configured model, not only the scenarios.
 2. Stop the run on a login wall in the loop instead of relying on the model choosing `ask_human`.
-3. GitHub Actions CI (ruff, mypy, pytest with Chromium) with a `.gitattributes` `eol=lf` rule.
-4. A live run of the seven scenarios with Ollama once it is installed with a model pulled (user
+3. A live run of the seven scenarios with Ollama once it is installed with a model pulled (user
    action), with and without plans.
-5. Docker setup (building it needs Docker, which does not run on this PC at the moment).
+4. Docker setup (building it needs Docker, which does not run on this PC at the moment).
 
 ## Exact next step
 
