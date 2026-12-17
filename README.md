@@ -1,5 +1,7 @@
 # browser-agent
 
+[![CI](https://github.com/erahy/browser-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/erahy/browser-agent/actions/workflows/ci.yml)
+
 An autonomous browser agent built on Playwright (Python). The goal is to take a natural-language
 task, plan it, and drive a real browser through observe → act → verify → recover until the task
 is done, pausing for a human at logins, CAPTCHAs and other access controls.
@@ -174,7 +176,8 @@ Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/000
 
 ## Setup
 
-Requires Python 3.12+ (developed on 3.14, Windows 11).
+Requires Python 3.12+ (developed on 3.14, Windows 11; CI runs ruff, mypy and pytest, browser tests
+included, on Ubuntu with 3.12 and 3.14).
 
 ```powershell
 python -m venv .venv
