@@ -14,7 +14,6 @@ when the model server is not configured or cannot be reached.
 
 import argparse
 import asyncio
-import io
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -24,6 +23,7 @@ from pydantic import ValidationError
 from browser_agent.agent.loop import AgentRun, BrowserAgent
 from browser_agent.browser.session import BrowserSession
 from browser_agent.config import BrowserSettings, LLMSettings
+from browser_agent.console import SERVER_HINT, describe_plan, tolerate_unencodable_output
 from browser_agent.decision.base import DecisionModel
 from browser_agent.decision.models import FinishDecision
 from browser_agent.decision.openai_compat import OpenAICompatDecisionModel
@@ -101,12 +101,7 @@ def format_run(position: str, scenario: Scenario, run: AgentRun) -> str:
         f"  status:  {run.status}",
     ]
     if run.plan is not None:
-        plan = run.plan
-        origin = "made" if plan.revision == 1 else f"revision {plan.revision}, made"
-        lines.append(
-            f"  plan:    {len(plan.steps)} steps ({origin} at step {plan.set_at_step}), "
-            f"last on {plan.current}"
-        )
+        lines.append(f"  plan:    {describe_plan(run.plan)}")
     lines += [
         f"  failed step {step.index}: {step.error}"
         for step in run.steps
@@ -152,11 +147,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--headed", action="store_true", help="show the browser window")
     args = parser.parse_args(argv)
-    for stream in (sys.stdout, sys.stderr):
-        # Model answers can hold characters a Windows console or pipe encoding lacks; print an
-        # escape sequence instead of failing after the runs are done.
-        if isinstance(stream, io.TextIOWrapper):
-            stream.reconfigure(errors="backslashreplace")
+    tolerate_unencodable_output()
 
     settings = BrowserSettings()
     if args.headed:
@@ -199,11 +190,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             except DecisionProviderError as error:
                 print(f"error: model server not usable: {error}", file=sys.stderr)
-                print(
-                    "Start the server (for Ollama: `ollama serve` and `ollama pull <model>`) or "
-                    "set BROWSER_AGENT_LLM_BASE_URL / BROWSER_AGENT_LLM_MODEL.",
-                    file=sys.stderr,
-                )
+                print(SERVER_HINT, file=sys.stderr)
                 return 2
 
     for number, (scenario, run) in enumerate(zip(SCENARIOS, runs, strict=True), start=1):

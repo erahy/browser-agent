@@ -57,7 +57,7 @@ from browser_agent.decision.models import (
     StepRecord,
 )
 from browser_agent.decision.plan import Plan, update_plan
-from browser_agent.errors import BrowserAgentError
+from browser_agent.errors import BrowserAgentError, DecisionProviderError
 from browser_agent.evaluation.goal import GoalCheck, GoalVerdict, verify_goal
 from browser_agent.observation.models import PageObservation
 from browser_agent.observation.observer import observe_page
@@ -237,7 +237,13 @@ class _Run:
                     StepRecord(index=index, error=str(error), url=observation.url), observation
                 )
             except Exception as error:
-                logger.exception("decision model %s failed", self.agent._model.name)
+                # A provider error says what went wrong; anything else is a bug worth a traceback.
+                logger.error(
+                    "decision model %s failed: %s",
+                    self.agent._model.name,
+                    error,
+                    exc_info=not isinstance(error, DecisionProviderError),
+                )
                 return self.finish(
                     "model_error",
                     f"decision model failed: {type(error).__name__}: {error}",

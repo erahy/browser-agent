@@ -13,7 +13,8 @@ an OpenAI-compatible chat-completions server such as a local Ollama (see
 seven reproducible demo scenarios use it. A `finish` claim that fails the check can be sent back to
 the model (bounded by `BROWSER_AGENT_MAX_GOAL_RETRIES`) so it keeps working. Runs can be traced to
 disk (`run.json` plus a screenshot per step), and `python -m browser_agent.demo` runs every
-scenario with tracing. The model can write a short plan, see it again each turn and revise it. A
+scenario with tracing. `python -m browser_agent run` works on any goal and start page with a
+configured model server. The model can write a short plan, see it again each turn and revise it. A
 bounded `wait` action covers content that appears after a delay. Recovery
 strategies beyond "tell the model what failed" are not built.
 
@@ -221,6 +222,7 @@ Run from the repository root:
 .venv\Scripts\python -m browser_agent.demo_server --port 8765   # browse the demo site
 .venv\Scripts\python -m browser_agent.demo --trace-dir traces   # run the scenarios, traced
 .venv\Scripts\python -m browser_agent.demo --model openai_compat  # same, decided by a model server
+.venv\Scripts\python -m browser_agent run "<goal>" --start-url URL  # any goal, needs a model server
 ```
 
 Tests marked `browser` launch headless Chromium against the local demo server only; no test
@@ -400,6 +402,27 @@ reason and exits with code 2 before starting a browser. `--model scripted` (the 
 server. If your server rejects `response_format` with `json_schema`, try
 `BROWSER_AGENT_LLM_RESPONSE_FORMAT=json_object` or `none`.
 
+### Running your own goal
+
+```powershell
+.venv\Scripts\python -m browser_agent run "Find the two cheapest laptops in stock" `
+    --start-url http://127.0.0.1:8765/ --trace-dir traces
+```
+
+(That URL is the demo site, served by `python -m browser_agent.demo_server --port 8765`.) The
+command makes the same server check, works on the goal in headless Chromium (`--headed` shows the
+window, `-v` logs every step to stderr) and prints the status, the steps, the plan and the answer.
+A trace is written only with `--trace-dir`. The run stops with `needs_human` at a CAPTCHA or a
+login form.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | `finished`: the model reported the goal as achieved. Nothing verified it, and the output says so |
+| 1 | the run ended any other way (`needs_human`, a limit, a model or browser error) |
+| 2 | nothing was run: arguments, settings, model server or browser launch |
+
+See [docs/adr/0012-run-command.md](docs/adr/0012-run-command.md).
+
 From code:
 
 ```python
@@ -413,7 +436,8 @@ async with OpenAICompatDecisionModel.from_settings(LLMSettings()) as model:
 
 **Not verified live.** There is no Ollama server and no API key on the machine this was built
 on, so the provider has only been tested against `httpx.MockTransport` (unit tests, plus a real
-headless-Chromium scenario driven by scripted chat-completion replies). How well a given model
+headless-Chromium scenario driven by scripted chat-completion replies) and, through the `run`
+command, against a localhost server with prepared replies. How well a given model
 solves the scenarios is unknown.
 
 ## Example
@@ -543,6 +567,8 @@ src/browser_agent/
   tracing/             TraceWriter, run.json models (RunTrace, TracedStep), masking
   scenarios.py         demo scenarios with goal checks and scripted solutions
   demo.py              python -m browser_agent.demo: all scenarios, traced, scripted or model
+  cli.py               python -m browser_agent run "<goal>" --start-url URL
+  console.py           output helpers shared by demo.py and cli.py
 demo_site/             static demo shop
 tests/unit/            no browser
 tests/integration/     real headless Chromium (marker: browser)

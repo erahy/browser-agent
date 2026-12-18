@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-18 (session 13)
+Last updated: 2026-12-18 (session 14)
 
 ## Objective
 
@@ -15,6 +15,8 @@ tests run against a local demo site, not fragile third-party websites.
 src/browser_agent/
   config.py         BrowserSettings (BROWSER_AGENT_* env vars, validated)
   errors.py         BrowserAgentError hierarchy (launch, navigation, timeout, screenshot)
+  cli.py            python -m browser_agent run "<goal>" --start-url URL (console.py: output
+                    helpers shared with the demo)
   demo_server.py    serves demo_site/ on an ephemeral 127.0.0.1 port (background thread)
   browser/          BrowserSession lifecycle, NavigationResult, DialogEvent/PageErrorEvent
   observation/      observe.js (runs in page), PageObservation models (with per-page
@@ -79,12 +81,12 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run) |
 | 13 | Reproducible demo scenarios | Done (7 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; `python -m browser_agent.demo`) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0011, CI on GitHub Actions; no Docker) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0012, CI on GitHub Actions; no Docker) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; test-only scenario) |
 
 Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
 (observation, planning, action execution) are done in code; on 2026-12-17 CI came first, then the
-login-wall stop (committed 2026-12-18). Next: the general `run` command.
+login-wall stop and the general `run` command (both committed 2026-12-18). Next: Docker.
 
 Earlier: Week 2 (Core functionality, Dec 10–16). Ahead of plan (goal
 verification was planned for Week 4). The OpenAI-compatible provider exists and drives a real
@@ -168,6 +170,12 @@ or a key.
   test of a refused sensitive fill now uses a one-time-code field (a password page never reaches
   the model). 14 new tests (3 in real Chromium), ADR 0011 (supersedes the login bullet of ADR 0003).
 
+- 2026-12-18: `python -m browser_agent run "<goal>" --start-url URL [--trace-dir DIR] [--headed]
+  [-v]` (`cli.py`, `__main__.py`): server check before the browser, exit codes 0 / 1 / 2, finished
+  runs labelled as unverified claims, typed text left out of the step list, start URLs limited to
+  http(s) without credentials. Provider errors during a run are logged without a traceback. 18 new
+  tests, 5 of them running the command as a process with real Chromium, ADR 0012.
+
 ## Remaining tasks
 
 - A live run of the scenarios with a real model (Ollama not installed here, no API key).
@@ -220,8 +228,8 @@ or a key.
   decision schema in `json_schema` mode, and how a local model does on the scenarios, is unknown.
   In `json_schema` mode the schema is not repeated in the prompt.
 - The demo's `/models` pre-check rejects a model the server does not list; there is no skip flag.
-- A provider error mid-run still prints a traceback through the loop's error logging; only the
-  unreachable-at-start case has the clean exit-2 message.
+- `run` has no goal check, so exit code 0 means "the model said it is done". `needs_human` ends the
+  run; there is no way to sign in by hand and continue.
 - The login-wall stop is a visible password field in the main frame, nothing more. It also stops
   at sign-up and change-password forms and at header sign-in boxes (on a site with one on every
   page, every run stops on its first page; there is no opt-out). It misses username-first steps
@@ -231,6 +239,12 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-18 (session 14): `pytest` 364 passed (real headless Chromium included), `ruff check`,
+`ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
+meets 7 of 7 goal checks. The `run` command was driven by a localhost server with prepared replies,
+not by a language model.
+
 
 2026-12-18 (session 13): the login-wall stop (written in the 2026-12-17 evening session, which ended
 before committing; reviewed, re-checked and committed on 2026-12-18) with README line wrapping
@@ -319,18 +333,19 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Recommended next tasks
 
-1. A command that runs any goal on any start URL with the configured model, not only the scenarios.
-2. A live run of the seven scenarios with Ollama once it is installed with a model pulled (user
-   action), with and without plans.
-3. Docker setup (Docker Desktop runs on this PC when the user has it open).
+1. Docker image for the demo and the `run` command (Docker Desktop runs on this PC when the user has
+   it open).
+2. A live run of the seven scenarios and of `run` with Ollama once it is installed with a model
+   pulled (user action), with and without plans.
+3. Optional goal checks on the command line (`--expect-text`, `--expect-url`) mapped to `GoalCheck`,
+   so a `run` can be verified and a rejected claim retried.
 
 ## Exact next step
 
-Add `python -m browser_agent run "<goal>" --start-url URL [--trace-dir DIR] [--headed]`
-(`src/browser_agent/cli.py`, `__main__.py`): the configured `OpenAICompatDecisionModel`, the same
-`/models` check and exit code 2 as the demo, then one `BrowserAgent.run` without a goal check; print
-the status, steps, plan, answer and trace folder. Exit 0 only for `finished`, and say in the output
-that the claim is unverified because no check was given; for `needs_human`, print the reason (it
-names the CAPTCHA or login form and the URL). The login-wall stop is in the loop now (ADR 0011), so
-the command needs no login handling of its own. Test it as a process against the demo site
-(including `orders.html` / `account.html` ending in `needs_human`) and a scripted localhost server.
+Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
+(headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and
+the default command `python -m browser_agent.demo --trace-dir /tmp/traces`. Check whether Chromium's
+sandbox works for that user without extra container privileges; if it does not, document the
+trade-off in an ADR rather than silently passing `--no-sandbox`. Add `.dockerignore` and a CI job
+that builds the image and requires "7 of 7 scenario goal checks met", following
+agent-orchestrator's `Dockerfile` and CI job.

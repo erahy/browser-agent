@@ -1,0 +1,207 @@
+"""``python -m browser_agent run`` as a process: real Chromium, the demo site, a scripted server.
+
+The "model server" is a localhost HTTP server that replies with prepared chat completions; it is
+not a language model. The tests cover the command's wiring, not how well a model browses.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from browser_agent.demo_server import DemoServer
+from browser_agent.tracing import RunTrace
+
+pytestmark = pytest.mark.browser
+
+type Reply = Callable[[str], dict[str, Any] | None]
+"""Gives the decision for a rendered prompt; None makes the server answer HTTP 400."""
+
+
+def element_in_prompt(prompt: str, tag: str, name: str) -> str:
+    match = re.search(rf"^\[(e\d+)\] {tag}\b[^\n]*\"{re.escape(name)}\"", prompt, re.MULTILINE)
+    assert match is not None, f"no {tag} {name!r} in the prompt"
+    return match.group(1)
+
+
+class ModelServer:
+    """Replies to the n-th chat-completions request with the n-th reply."""
+
+    def __init__(self) -> None:
+        self.replies: list[Reply] = []
+        self.prompts: list[str] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.answer(200, {"data": [{"id": "test-model"}]})
+
+            def do_POST(self) -> None:
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                prompt: str = body["messages"][1]["content"]
+                outer.prompts.append(prompt)
+                decision = outer.replies[len(outer.prompts) - 1](prompt)
+                if decision is None:
+                    self.answer(400, {"error": "context too long"})
+                    return
+                message = {"role": "assistant", "content": json.dumps(decision)}
+                self.answer(200, {"choices": [{"message": message, "finish_reason": "stop"}]})
+
+            def answer(self, status: int, payload: dict[str, Any]) -> None:
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.http.server_address[1]}/v1"
+
+
+@pytest.fixture
+def model_server() -> Iterator[ModelServer]:
+    server = ModelServer()
+    thread = threading.Thread(target=server.http.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.http.shutdown()
+    server.http.server_close()
+    thread.join()
+
+
+def run_command(
+    server: ModelServer, cwd: Path, *argv: str, model: str = "test-model"
+) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("BROWSER_AGENT_")}
+    env |= {
+        "BROWSER_AGENT_LLM_BASE_URL": server.base_url,
+        "BROWSER_AGENT_LLM_MODEL": model,
+        "PYTHONIOENCODING": "utf-8",
+    }
+    return subprocess.run(
+        [sys.executable, "-m", "browser_agent", "run", *argv],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=90,
+        check=False,
+    )
+
+
+def test_a_finished_run_prints_the_unverified_claim_and_writes_a_trace(
+    model_server: ModelServer, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    model_server.replies = [
+        lambda prompt: {
+            "kind": "act",
+            "action": {
+                "kind": "fill",
+                "agent_id": element_in_prompt(prompt, "input", "Keywords"),
+                "text": "Ryzen",
+            },
+            "reason": "search by processor",
+            "plan": ["Search for Ryzen", "Report the matches"],
+        },
+        lambda prompt: {"kind": "finish", "answer": "typed the keyword", "data": {"count": 0}},
+    ]
+    url = demo_server.url("search.html")
+
+    done = run_command(
+        model_server, tmp_path, "Find Ryzen laptops", "--start-url", url, "--trace-dir", "out", "-v"
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "Status: finished (the model reported the goal as achieved)" in done.stdout
+    assert "Plan:   2 steps (made at step 1), last on 1" in done.stdout
+    assert "  1. fill: search by processor" in done.stdout
+    assert "Answer: typed the keyword" in done.stdout
+    assert "Not verified: this is the model's claim" in done.stdout
+    assert "INFO: step 1 (act fill)" in done.stderr
+    assert "Goal: Find Ryzen laptops" in model_server.prompts[0]
+    (folder,) = (tmp_path / "out").iterdir()
+    assert f"Trace:  {folder}" in done.stdout
+    trace = RunTrace.model_validate_json((folder / "run.json").read_text(encoding="utf-8"))
+    assert trace.start_url == url
+    assert trace.verdict is None
+
+
+def test_a_login_page_at_the_start_needs_a_human_and_never_asks_the_model(
+    model_server: ModelServer, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    url = demo_server.url("account.html")
+
+    done = run_command(model_server, tmp_path, "Show my orders", "--start-url", url)
+
+    assert done.returncode == 1, done.stderr
+    assert "Status: needs_human (a login form (visible password field) is shown on" in done.stdout
+    assert url in done.stdout
+    assert "Not verified" not in done.stdout
+    assert model_server.prompts == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_login_panel_opened_by_the_model_needs_a_human(
+    model_server: ModelServer, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    model_server.replies = [
+        lambda prompt: {
+            "kind": "act",
+            "action": {
+                "kind": "click",
+                "agent_id": element_in_prompt(prompt, "button", "Sign in to see your orders"),
+            },
+            "reason": "open the orders",
+        }
+    ]
+
+    done = run_command(
+        model_server, tmp_path, "Show my orders", "--start-url", demo_server.url("orders.html")
+    )
+
+    assert done.returncode == 1, done.stderr
+    assert "Status: needs_human" in done.stdout
+    assert "a human must sign in" in done.stdout
+    assert len(model_server.prompts) == 1
+
+
+def test_a_provider_error_during_the_run_is_reported_without_a_traceback(
+    model_server: ModelServer, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    model_server.replies = [lambda prompt: None]
+
+    done = run_command(
+        model_server, tmp_path, "Look around", "--start-url", demo_server.url("index.html")
+    )
+
+    assert done.returncode == 1
+    assert "Status: model_error" in done.stdout
+    assert "HTTP 400" in done.stdout
+    assert "Traceback" not in done.stderr
+
+
+def test_a_model_the_server_does_not_list_is_refused_before_the_run(
+    model_server: ModelServer, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    url = demo_server.url("index.html")
+
+    done = run_command(model_server, tmp_path, "Look around", "--start-url", url, model="other")
+
+    assert done.returncode == 2
+    assert done.stdout == ""
+    assert "model 'other' is not listed" in done.stderr
