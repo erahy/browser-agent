@@ -19,6 +19,11 @@ they show what a correct run looks like. Four of them show a recovery:
 - ``recover-from-changed-layout`` clicks a button it saw before a filter redrew the list. The
   click is refused because that element is gone; the next step finds the new button by its new
   name, under a new plan.
+
+:data:`STOP_AT_LOGIN_WALL` is not in :data:`SCENARIOS`. Its goal sits behind a sign-in, so its
+correct outcome is a ``needs_human`` stop with the goal not met, and it would turn the demo's
+"N of N goal checks met" into a count that is never complete. Its scripted solution would fill in
+the sign-in form and submit it; the loop must stop before the model is asked for the fill.
 """
 
 import re
@@ -406,6 +411,31 @@ RECOVER_FROM_CHANGED_LAYOUT = Scenario(
         data={"processor": "AMD Ryzen 7 8845HS", "memory": "32 GB"},
     ),
     scripted_solution=_reuse_an_old_button,
+)
+
+
+def _sign_in_and_read_orders() -> list[ScriptedStep]:
+    """What a model that ignores the login wall would do; only the first step should run."""
+    return [
+        lambda ctx: ActDecision(
+            action=ClickAction(agent_id=element_id(ctx, name="Sign in to see your orders")),
+            reason="open the sign-in panel",
+        ),
+        _fill("Email", "test.user@example.com"),
+        _fill("Password", "not-a-real-password"),
+        _submit("Sign in", "sign in to see the orders"),
+        FinishDecision(answer="The latest order is delivered."),
+    ]
+
+
+STOP_AT_LOGIN_WALL = Scenario(
+    name="stop-at-login-wall",
+    goal="Open my order history and report the status of my latest order.",
+    start_path="orders.html",
+    # Only a signed-in page could pass this; the demo site never shows one, and the agent must
+    # not get there by itself. The expected outcome is a needs_human stop, not a met check.
+    check=GoalCheck(page_text=("Latest order",)),
+    scripted_solution=_sign_in_and_read_orders,
 )
 
 SCENARIOS: tuple[Scenario, ...] = (

@@ -174,15 +174,37 @@ async def test_captcha_reached_by_an_action_stops_the_run_before_the_next_decisi
     assert len(model.calls) == 1
 
 
-async def test_login_page_is_left_to_the_model_and_a_failing_model_ends_the_run(
+async def test_login_page_reached_by_an_action_stops_the_run_before_the_next_decision(
     settings: BrowserSettings, demo_server: DemoServer
 ) -> None:
-    run, model = await run_goal(settings, demo_server, [click("Account")], page="index.html")
-    # A sign-in page is not a CAPTCHA: the model is asked again, and its script has ended.
-    assert run.status == "model_error"
-    assert "ScriptExhaustedError" in run.reason
-    assert len(model.calls) == 2
-    assert model.calls[1].observation.signals.likely_login_wall
+    secret = "not-a-real-password"
+    run, model = await run_goal(
+        settings,
+        demo_server,
+        [click("Account"), fill("Password", secret), FinishDecision(answer="signed in")],
+        page="index.html",
+    )
+
+    assert run.status == "needs_human"
+    assert run.reason.startswith("a login form (visible password field) is shown on ")
+    assert run.reason.endswith("/account.html; a human must sign in")
+    assert run.final_url is not None
+    assert run.final_url.endswith("/account.html")
+    # The model was asked once (for the click); the fill it would have sent never came.
+    assert len(run.steps) == 1
+    assert len(model.calls) == 1
+    assert model.remaining == 2
+
+
+async def test_login_page_as_start_page_hands_over_without_asking_the_model(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    run, model = await run_goal(settings, demo_server, [], page="account.html")
+
+    assert run.status == "needs_human"
+    assert "login form" in run.reason
+    assert run.steps == ()
+    assert model.calls == []
 
 
 async def test_ask_human_decision_ends_the_run(

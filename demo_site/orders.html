@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Your orders - Laptop Shop (demo)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <span class="brand">Laptop Shop (demo)</span>
+    <nav>
+      <a href="index.html">Catalog</a>
+      <a href="search.html">Search</a>
+      <a href="account.html">Account</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Your orders</h1>
+    <p>Order history and delivery status are shown after you sign in.</p>
+    <button id="show-sign-in" type="button">Sign in to see your orders</button>
+    <!-- Hidden until the button is pressed, like a sign-in panel that opens on demand. The page
+         has no visible password field when it loads, so the agent may act once and then meets
+         the login wall on the same page. -->
+    <section id="sign-in" hidden>
+      <h2>Sign in</h2>
+      <form id="orders-login-form" action="orders.html" method="post">
+        <label for="orders-email">Email</label>
+        <input id="orders-email" name="email" type="email" autocomplete="username" required>
+        <label for="orders-password">Password</label>
+        <input id="orders-password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit">Sign in</button>
+      </form>
+      <p id="orders-login-status" role="status"></p>
+    </section>
+  </main>
+  <script>
+    document.getElementById("show-sign-in").addEventListener("click", () => {
+      document.getElementById("sign-in").hidden = false;
+      document.getElementById("orders-email").focus();
+    });
+    document.getElementById("orders-login-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      document.getElementById("orders-login-status").textContent =
+        "Sign-in is not available on the demo site.";
+    });
+  </script>
+</body>
+</html>

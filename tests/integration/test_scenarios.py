@@ -26,6 +26,7 @@ from browser_agent.scenarios import (
     RECOVER_FROM_CHANGED_LAYOUT,
     SCENARIOS,
     SEARCH_BY_PROCESSOR,
+    STOP_AT_LOGIN_WALL,
     WAIT_FOR_DELAYED_RESULTS,
     Scenario,
 )
@@ -320,3 +321,38 @@ async def test_new_demo_pages_raise_no_human_hand_off_signals(
     page = await observe_page(session.page)
     assert not page.signals.likely_captcha
     assert not page.signals.likely_login_wall
+
+
+async def test_the_login_wall_stops_a_model_that_wants_to_sign_in(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    scenario = STOP_AT_LOGIN_WALL
+    model = ScriptedDecisionModel(scenario.scripted_solution())
+    async with BrowserSession(settings) as session:
+        run = await BrowserAgent(session, model).run(
+            scenario.goal, start_url=demo_server.url(scenario.start_path), check=scenario.check
+        )
+        # Nothing was typed into the sign-in form.
+        assert await session.page.input_value("#orders-email") == ""
+        assert await session.page.input_value("#orders-password") == ""
+
+    assert run.status == "needs_human"
+    assert run.reason == (
+        f"a login form (visible password field) is shown on {demo_server.url('orders.html')}; "
+        "a human must sign in"
+    )
+    # The page had no visible password field when it loaded, so the model was asked once and
+    # opened the sign-in panel; its fill, submit and finish steps were never requested.
+    (step,) = run.steps
+    assert isinstance(step.decision, ActDecision)
+    assert step.decision.action.kind == "click"
+    assert not step.failed
+    assert len(model.calls) == 1
+    assert not model.calls[0].observation.signals.likely_login_wall
+    assert model.remaining == 4
+    assert not any(
+        isinstance(s.decision, ActDecision) and s.decision.action.kind == "fill" for s in run.steps
+    )
+    assert run.verdict is not None
+    assert run.verdict.status == "not_met"
+    assert not run.goal_met

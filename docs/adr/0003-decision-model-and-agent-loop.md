@@ -40,6 +40,7 @@ provider that is down.
 - A login wall (visible password field) does not stop the run: many goals pass through pages
   with a sign-in form. The prompt flags it and the model must use `ask_human` if it needs to
   sign in; the executor refuses to type into password fields regardless (ADR 0002).
+  *Superseded by ADR 0011: the loop now stops at a visible password field like at a CAPTCHA.*
 
 ### 4. Two limits: a step budget and consecutive failures
 

@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-17 (session 11)
+Last updated: 2026-12-18 (session 13)
 
 ## Objective
 
@@ -27,17 +27,19 @@ src/browser_agent/
                     ScriptedDecisionModel + element_id (deterministic, not an LLM);
                     plan.py: Plan (steps, current, revision) and update_plan, the model's own notes
   agent/            BrowserAgent.run(goal, start_url): observe -> decide -> perform -> record,
-                    step budget, consecutive-failure limit, CAPTCHA hand-off; AgentRun with an
-                    optional GoalVerdict
+                    step budget, consecutive-failure limit, CAPTCHA and login-wall hand-off
+                    (human_handoff_reason); AgentRun with an optional GoalVerdict
   evaluation/       GoalCheck (url regex, page texts, answer texts, exact finish.data values),
                     verify_goal -> GoalVerdict (met / not_met / unverifiable, per criterion)
   tracing/          TraceWriter: per-run folder <UTC start>-<goal slug>, step-NNN.png after
                     every recorded step, final.png, run.json (RunTrace / TracedStep)
-  scenarios.py      7 demo scenarios (goal, start page, GoalCheck, scripted solution)
+  scenarios.py      7 demo scenarios (goal, start page, GoalCheck, scripted solution), plus
+                    STOP_AT_LOGIN_WALL (test-only, not in SCENARIOS)
   demo.py           python -m browser_agent.demo [--model scripted|openai_compat]: all
                     scenarios, traced, exit 0/1 (2 = model server not usable)
 demo_site/          static laptop shop: catalog, 6 detail pages, search, delayed-results search,
-                    two-step shipping form, stock list that redraws itself, sign-in, alert, CAPTCHA marker
+                    two-step shipping form, stock list that redraws itself, sign-in, orders page
+                    with a sign-in panel, alert, CAPTCHA marker
 ```
 
 Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
@@ -55,6 +57,8 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
   results; `finish` is a claim.
 - (ADR 0004) Goal checks are literal facts written in advance; the page the model finished on is
   verified; the verdict is separate from the run status (`goal_met` vs `succeeded`).
+- (ADR 0011) A visible password field ends the run with `needs_human` before the model is asked,
+  like a CAPTCHA; checked on the start page and after every step, ahead of the limits.
 - (ADR 0005) Traces are opt-in (`trace_dir`), pydantic dumps of the agent's own models, never end
   a run on a screenshot failure, and mask `fill` text aimed at masked or refused fields.
 
@@ -75,11 +79,12 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run) |
 | 13 | Reproducible demo scenarios | Done (7 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; `python -m browser_agent.demo`) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0010, CI on GitHub Actions; no Docker) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0011, CI on GitHub Actions; no Docker) |
+| - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; test-only scenario) |
 
 Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
-(observation, planning, action execution) are done in code; no feature work in this repo on 2026-12-17
-(CI only). Next: the login-wall stop and the general `run` command.
+(observation, planning, action execution) are done in code; on 2026-12-17 CI came first, then the
+login-wall stop (committed 2026-12-18). Next: the general `run` command.
 
 Earlier: Week 2 (Core functionality, Dec 10–16). Ahead of plan (goal
 verification was planned for Week 4). The OpenAI-compatible provider exists and drives a real
@@ -152,6 +157,16 @@ or a key.
   encoding that lacks a character. 9 new tests (all in real Chromium), ADR 0010.
 - 2026-12-17: GitHub Actions CI (`ci.yml`: ruff, ruff format, mypy, pytest with headless Chromium
   on Ubuntu, Python 3.12 and 3.14) and `.gitattributes` `eol=lf`; README badge. Green on the first run.
+- 2026-12-17: login-wall stop. `human_handoff_reason(observation)` in the loop: a CAPTCHA, then a
+  visible password field (`signals.likely_login_wall`), ends the run with `needs_human` and
+  "a login form (visible password field) is shown on <url>; a human must sign in" before the model
+  is asked. Checked on the start page and after every step, before the step budget and failure
+  limit (this also changes the CAPTCHA edge case where the last allowed step opened the CAPTCHA
+  page: now `needs_human`, before `step_budget_exhausted`). Demo page `orders.html` (sign-in panel
+  opened by a button) and test-only scenario `stop-at-login-wall` whose scripted model wants to
+  fill and submit the form; the run stops after the click with the form empty. The trace-masking
+  test of a refused sensitive fill now uses a one-time-code field (a password page never reaches
+  the model). 14 new tests (3 in real Chromium), ADR 0011 (supersedes the login bullet of ADR 0003).
 
 ## Remaining tasks
 
@@ -207,10 +222,26 @@ or a key.
 - The demo's `/models` pre-check rejects a model the server does not list; there is no skip flag.
 - A provider error mid-run still prints a traceback through the loop's error logging; only the
   unreachable-at-start case has the clean exit-2 message.
-- A login wall does not stop the run by itself; it relies on the model choosing `ask_human`
-  (the executor still refuses to type into password fields).
+- The login-wall stop is a visible password field in the main frame, nothing more. It also stops
+  at sign-up and change-password forms and at header sign-in boxes (on a site with one on every
+  page, every run stops on its first page; there is no opt-out). It misses username-first steps
+  before the password page (the model may type a username or e-mail there), "Sign in with ..."
+  buttons and magic-link pages, password fields in iframes or shadow roots, `opacity: 0` inputs
+  and HTTP authentication dialogs; there only the model's `ask_human` and the executor's refusal
+  of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-18 (session 13): the login-wall stop (written in the 2026-12-17 evening session, which ended
+before committing; reviewed, re-checked and committed on 2026-12-18) with README line wrapping
+fixed. `pytest` 346 passed (real headless Chromium included), `ruff check`, `ruff format --check`,
+`mypy src` (30 source files) clean.
+
+2026-12-17 (session 12): `pytest` 346 passed (106 real headless Chromium tests); the five
+login-wall and sensitive-fill browser tests passed 3 more runs in a row; `ruff check`,
+`ruff format --check`, `mypy src` (strict, 30 source files) clean; `python -m browser_agent.demo`
+exits 0 with 7 of 7 goal checks met (the login-wall scenario is not part of the demo). No live
+model run.
 
 2026-12-17: first GitHub Actions run (Ubuntu, Python 3.12 and 3.14, Chromium installed with
 `playwright install --with-deps`) passed: ruff, ruff format, mypy and all tests, browser tests
@@ -269,6 +300,9 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
   limit; `finish` is a claim.
 - ADR 0004: literal goal checks written in advance, three verdicts with failure first, verdict
   kept apart from run status, scenarios in the package with scripted solutions.
+- ADR 0011: the loop stops at a visible password field like at a CAPTCHA, before the model is
+  asked, with the existing `needs_human` status; the simple signal's false positives and negatives
+  are written down; the login-wall scenario stays out of `SCENARIOS` so the demo keeps "N of N met".
 - ADR 0010: the changed-layout scenario redraws the page through an action instead of a timer, and
   its check rules out a click on another laptop's button.
 - ADR 0009: the plan travels on the `act` decision (no separate planning call), is a note and never a
@@ -286,10 +320,9 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 ## Recommended next tasks
 
 1. A command that runs any goal on any start URL with the configured model, not only the scenarios.
-2. Stop the run on a login wall in the loop instead of relying on the model choosing `ask_human`.
-3. A live run of the seven scenarios with Ollama once it is installed with a model pulled (user
+2. A live run of the seven scenarios with Ollama once it is installed with a model pulled (user
    action), with and without plans.
-4. Docker setup (building it needs Docker, which does not run on this PC at the moment).
+3. Docker setup (Docker Desktop runs on this PC when the user has it open).
 
 ## Exact next step
 
@@ -297,6 +330,7 @@ Add `python -m browser_agent run "<goal>" --start-url URL [--trace-dir DIR] [--h
 (`src/browser_agent/cli.py`, `__main__.py`): the configured `OpenAICompatDecisionModel`, the same
 `/models` check and exit code 2 as the demo, then one `BrowserAgent.run` without a goal check; print
 the status, steps, plan, answer and trace folder. Exit 0 only for `finished`, and say in the output
-that the claim is unverified because no check was given. Handle the login wall first (item 2): a run
-on an arbitrary site must stop for a human at a login, whatever the model decides. Test it as a
-process against the demo site and a scripted localhost server.
+that the claim is unverified because no check was given; for `needs_human`, print the reason (it
+names the CAPTCHA or login form and the URL). The login-wall stop is in the loop now (ADR 0011), so
+the command needs no login handling of its own. Test it as a process against the demo site
+(including `orders.html` / `account.html` ending in `needs_human`) and a scripted localhost server.

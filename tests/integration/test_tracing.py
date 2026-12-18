@@ -28,6 +28,7 @@ from browser_agent.scenarios import (
     PRICE_FROM_PRODUCT_PAGE,
     SCENARIOS,
     SEARCH_BY_PROCESSOR,
+    STOP_AT_LOGIN_WALL,
     WAIT_FOR_DELAYED_RESULTS,
     Scenario,
 )
@@ -93,22 +94,35 @@ async def test_without_trace_dir_nothing_is_written(
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
 
-async def test_a_refused_password_fill_stays_masked_in_the_trace(
+_ADD_ONE_TIME_CODE_FIELD = """() => {
+    const label = document.createElement("label");
+    label.htmlFor = "otp";
+    label.textContent = "Sign-in code";
+    const input = document.createElement("input");
+    input.id = "otp";
+    input.autocomplete = "one-time-code";
+    document.querySelector("main").append(label, input);
+}"""
+
+
+async def test_a_refused_sensitive_fill_stays_masked_in_the_trace(
     settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
 ) -> None:
-    secret = "correct-horse-battery"
+    # A password field would end the run before the model is asked (login wall), so the refused
+    # fill goes to a one-time-code field, which has no password input around it.
+    secret = "493817"
     model = ScriptedDecisionModel(
         [
             lambda ctx: ActDecision(
-                action=FillAction(agent_id=element_id(ctx, label="Password"), text=secret),
-                reason="sign in",
+                action=FillAction(agent_id=element_id(ctx, label="Sign-in code"), text=secret),
+                reason="enter the code",
             )
         ]
     )
     async with BrowserSession(settings) as session:
-        run = await BrowserAgent(session, model, trace_dir=tmp_path).run(
-            "Sign in to my account", start_url=demo_server.url("account.html")
-        )
+        await session.navigate(demo_server.url("search.html"))
+        await session.page.evaluate(_ADD_ONE_TIME_CODE_FIELD)
+        run = await BrowserAgent(session, model, trace_dir=tmp_path).run("Enter my sign-in code")
 
     assert run.status == "needs_human"
     assert run.trace_dir is not None
@@ -117,6 +131,28 @@ async def test_a_refused_password_fill_stays_masked_in_the_trace(
     step = json.loads(raw)["steps"][0]
     assert step["decision"]["action"]["text"] == MASK
     assert step["result"]["error"]["kind"] == "sensitive_input_blocked"
+    assert png_files(run.trace_dir) == [FINAL_SCREENSHOT, "step-001.png"]
+
+
+async def test_a_login_wall_stop_is_in_run_json(
+    settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    scenario = STOP_AT_LOGIN_WALL
+    model = ScriptedDecisionModel(scenario.scripted_solution())
+    async with BrowserSession(settings) as session:
+        run = await BrowserAgent(session, model, trace_dir=tmp_path).run(
+            scenario.goal, start_url=demo_server.url(scenario.start_path), check=scenario.check
+        )
+
+    assert run.trace_dir is not None
+    trace = RunTrace.model_validate_json((run.trace_dir / RUN_FILE).read_text(encoding="utf-8"))
+    assert trace.status == "needs_human"
+    assert trace.reason == run.reason
+    assert "a login form (visible password field) is shown on" in trace.reason
+    assert trace.final_url == demo_server.url("orders.html")
+    assert [step.decision.kind for step in trace.steps if step.decision] == ["act"]
+    assert trace.verdict is not None
+    assert trace.verdict.status == "not_met"
     assert png_files(run.trace_dir) == [FINAL_SCREENSHOT, "step-001.png"]
 
 

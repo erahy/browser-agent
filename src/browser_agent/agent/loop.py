@@ -3,7 +3,10 @@
 One run:
 
 1. Optionally load ``start_url``, then observe the page.
-2. If the page shows a CAPTCHA, stop with ``needs_human`` before asking the model anything.
+2. If the page shows a CAPTCHA or a login form, stop with ``needs_human`` before asking the
+   model anything (see :func:`human_handoff_reason`). The check runs on the start page and after
+   every step, before the step budget and the failure limit are looked at, so a run that reaches
+   a sign-in ends there whatever the model meant to do next.
 3. Ask the :class:`DecisionModel` for one decision, given the goal, the history and the page.
 4. ``act``: perform the action through :class:`ActionExecutor`, which re-observes the page and
    reports what changed; the new observation is used for the next decision. ``ask_human`` ends
@@ -13,9 +16,9 @@ One run:
 
 Failures that the model can react to are recorded and the loop continues: an invalid answer,
 an action the executor refused (stale id, hidden or disabled element), a navigation error or an
-action timeout. Failures that need a person (CAPTCHA, sensitive input) stop the run with
-``needs_human``. A model that raises anything other than an invalid answer ends the run with
-``model_error``; a page that cannot be observed ends it with ``browser_error``.
+action timeout. Pages and failures that need a person (CAPTCHA, login form, sensitive input) stop
+the run with ``needs_human``. A model that raises anything other than an invalid answer ends the
+run with ``model_error``; a page that cannot be observed ends it with ``browser_error``.
 
 ``finish`` is the model's claim that the goal is met. When the run is given a
 :class:`GoalCheck`, the claim and the page the model finished on are checked against it and the
@@ -72,6 +75,24 @@ RunStatus = Literal[
     "model_error",
     "browser_error",
 ]
+
+
+def human_handoff_reason(observation: PageObservation) -> str | None:
+    """Why the page must be left to a human, or None if the model may decide on it.
+
+    A CAPTCHA (``signals.likely_captcha``) comes first, then a login form
+    (``signals.likely_login_wall``: a visible password input). The agent never solves either, so
+    the loop stops before the model is asked; see ``docs/adr/0011-login-wall-stop.md``.
+    """
+    signals = observation.signals
+    if signals.likely_captcha:
+        return f"a CAPTCHA is shown on {observation.url}; a human must handle it"
+    if signals.likely_login_wall:
+        return (
+            f"a login form (visible password field) is shown on {observation.url}; "
+            "a human must sign in"
+        )
+    return None
 
 
 class AgentRun(BaseModel):
@@ -196,13 +217,11 @@ class _Run:
         except BrowserAgentError as error:
             return self.finish("browser_error", f"could not open the start page: {error}")
 
+        handoff = human_handoff_reason(observation)
+        if handoff is not None:
+            return self.finish("needs_human", handoff, url=observation.url)
+
         for index in range(1, self.max_steps + 1):
-            if observation.signals.likely_captcha:
-                return self.finish(
-                    "needs_human",
-                    f"a CAPTCHA is shown on {observation.url}; a human must handle it",
-                    url=observation.url,
-                )
             context = DecisionContext(
                 goal=self.goal,
                 observation=observation,
@@ -250,6 +269,11 @@ class _Run:
                             "needs_human", last.error or "human needed", url=observation.url
                         )
 
+            # Checked before the limits: a run that ends on a CAPTCHA or a sign-in needs a person,
+            # even when that step also used up the budget or the failure limit.
+            handoff = human_handoff_reason(observation)
+            if handoff is not None:
+                return self.finish("needs_human", handoff, url=observation.url)
             if self.failures_in_a_row >= self.max_failures:
                 return self.finish(
                     "too_many_failures",

@@ -48,6 +48,17 @@ class PageSignals(BaseModel):
 
     @property
     def likely_login_wall(self) -> bool:
+        """The page asks for a sign-in: a password input is visible in the main frame.
+
+        The agent loop stops for a human when this is true (ADR 0011). The rule is deliberately
+        one fact that can be checked by eye: a visible ``input[type=password]``. Its errors lean
+        towards stopping. Sign-up, change-password and header sign-in boxes also count (false
+        positives: the run stops on a page it could have read). Missed are sign-ins with no
+        password input yet (username-first steps, "Sign in with ..." buttons, magic links),
+        password inputs inside iframes or shadow roots, and HTTP authentication dialogs
+        (false negatives: the model decides there, and the executor still refuses to type into
+        password-like fields).
+        """
         return self.has_password_field
 
 

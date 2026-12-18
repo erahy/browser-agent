@@ -97,11 +97,21 @@ strategies beyond "tell the model what failed" are not built.
   page, asks the model for a decision, performs it through `ActionExecutor.perform`, feeds the
   new observation and the step history back, and repeats. Every step is recorded as a
   `StepRecord` (decision, action result, what changed, error). The run returns an `AgentRun`
-  with a status: `finished`, `needs_human` (CAPTCHA on the page, a refused sensitive input, or
-  the model asked), `step_budget_exhausted` (`BROWSER_AGENT_MAX_STEPS`), `too_many_failures`
-  (`BROWSER_AGENT_MAX_CONSECUTIVE_FAILURES` failed steps in a row), `model_error` or
-  `browser_error`. Invalid answers, refused actions, action timeouts and navigation errors are
+  with a status: `finished`, `needs_human` (CAPTCHA or login form on the page, a refused
+  sensitive input, or the model asked), `step_budget_exhausted` (`BROWSER_AGENT_MAX_STEPS`),
+  `too_many_failures` (`BROWSER_AGENT_MAX_CONSECUTIVE_FAILURES` failed steps in a row),
+  `model_error` or `browser_error`. Invalid answers, refused actions, action timeouts and navigation errors are
   recorded and shown to the model on the next step instead of ending the run.
+- **Login-wall stop**: a page with a visible password field (`signals.likely_login_wall`) ends
+  the run with `needs_human` and the reason "a login form (visible password field) is shown on
+  <url>; a human must sign in", before the model is asked about that page, whatever it planned.
+  It is checked like the CAPTCHA stop: on the start page and after every step, ahead of the step
+  budget and the failure limit (`browser_agent.agent.human_handoff_reason`). The rule is simple
+  on purpose. It also stops at sign-up and change-password forms and at a header sign-in box
+  (false positives), and misses username-first steps, "Sign in with ..." buttons, password
+  fields in iframes or shadow roots and HTTP authentication dialogs (false negatives; there the
+  model's `ask_human` and the executor's refusal of password-like fields remain). See
+  [docs/adr/0011-login-wall-stop.md](docs/adr/0011-login-wall-stop.md).
 - **Goal verification** (`browser_agent.evaluation`): a `GoalCheck` lists facts that must hold
   when the goal is met: a regex for the final URL, texts the final page must show, texts the
   answer must mention, and exact values in `finish.data`. `run(..., check=...)` checks the
@@ -138,6 +148,12 @@ strategies beyond "tell the model what failed" are not built.
     clicks a button it saw before. The click is refused (`element_not_found`) and nothing is
     opened; the solution finds the laptop's new button, under a new plan, and reads the
     specs. See [docs/adr/0010-changed-layout-scenario.md](docs/adr/0010-changed-layout-scenario.md).
+
+  `stop-at-login-wall` (`STOP_AT_LOGIN_WALL`) is kept out of `SCENARIOS` and the demo: its right
+  outcome is a hand-off with the goal not met, so it would never count in "N of N goal checks
+  met". Its scripted solution opens the sign-in panel on `orders.html`, then wants to fill the
+  e-mail and password and submit; the run stops after the first click and the form stays empty.
+  It runs in the test suite (real headless Chromium).
 - **Run traces** (`browser_agent.tracing`): `BrowserAgent(session, model, trace_dir=...)` writes
   each run to its own folder (`<UTC start>-<goal slug>`): a PNG after every recorded step,
   `final.png`, and `run.json` (goal, start URL, model name, status, answer and data, verdict with
@@ -153,8 +169,10 @@ strategies beyond "tell the model what failed" are not built.
   shows a sale price. `slow-search.html` is a search whose results are rendered by a timer 1.2 s
   after the page loads, and `shipping.html` is a two-step shipping form with client-side
   validation that sends nothing anywhere. `stock-list.html` draws its list again, with other
-  buttons and another order, when it is filtered. `browser_agent.demo_server.DemoServer` serves it on
-  an ephemeral `127.0.0.1` port from a background thread.
+  buttons and another order, when it is filtered. `orders.html` shows a sign-in form (e-mail and
+  password, sends nothing) only after "Sign in to see your orders" is pressed.
+  `browser_agent.demo_server.DemoServer` serves it on an ephemeral `127.0.0.1` port from a
+  background thread.
 
 Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/0001-architecture-and-observation-model.md),
 [docs/adr/0002-action-layer.md](docs/adr/0002-action-layer.md),
@@ -165,7 +183,8 @@ Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/000
 [docs/adr/0007-goal-verdict-recovery.md](docs/adr/0007-goal-verdict-recovery.md),
 [docs/adr/0008-wait-action-and-recovery-scenarios.md](docs/adr/0008-wait-action-and-recovery-scenarios.md),
 [docs/adr/0009-model-written-plans.md](docs/adr/0009-model-written-plans.md),
-[docs/adr/0010-changed-layout-scenario.md](docs/adr/0010-changed-layout-scenario.md).
+[docs/adr/0010-changed-layout-scenario.md](docs/adr/0010-changed-layout-scenario.md),
+[docs/adr/0011-login-wall-stop.md](docs/adr/0011-login-wall-stop.md).
 
 ## Planned (not built yet)
 
