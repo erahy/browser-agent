@@ -141,6 +141,61 @@ def test_a_finished_run_prints_the_unverified_claim_and_writes_a_trace(
     assert trace.verdict is None
 
 
+def test_a_claim_that_fails_the_check_goes_back_to_the_model_until_it_holds(
+    model_server: ModelServer, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    model_server.replies = [
+        lambda prompt: {"kind": "finish", "answer": "It is on the list"},
+        lambda prompt: {
+            "kind": "act",
+            "action": {"kind": "click", "agent_id": element_in_prompt(prompt, "a", "Pico 12")},
+            "reason": "open the product page",
+        },
+        lambda prompt: {"kind": "finish", "answer": "This is the Pico 12 page"},
+    ]
+
+    done = run_command(
+        model_server,
+        tmp_path,
+        "Open the smallest laptop",
+        "--start-url",
+        demo_server.url("index.html"),
+        "--expect-url",
+        r"laptops/pico-\d+\.html$",
+        "--expect-answer",
+        "pico 12",
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "  1. finish [failed: finish claim rejected by the goal check: 2 of 2" in done.stdout
+    assert "Check:  met (all 2 criteria passed)" in done.stdout
+    assert "Not verified" not in done.stdout
+    assert "was rejected: the goal is not met yet" in model_server.prompts[1]
+    for prompt in model_server.prompts:
+        assert r"pico-\d+" not in prompt, "the expected values must not reach the model"
+
+
+def test_a_finished_run_that_fails_the_check_exits_with_1(
+    model_server: ModelServer, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    model_server.replies = [lambda prompt: {"kind": "finish", "answer": "done"}] * 2
+
+    done = run_command(
+        model_server,
+        tmp_path,
+        "Find the flying laptop",
+        "--start-url",
+        demo_server.url("index.html"),
+        "--expect-text",
+        "flying laptop",
+    )
+
+    assert done.returncode == 1, done.stderr
+    assert "Status: finished" in done.stdout
+    assert "Check:  not_met (1 of 1 criteria failed: page shows 'flying laptop')" in done.stdout
+    assert len(model_server.prompts) == 2, "one retry by default"
+
+
 def test_a_login_page_at_the_start_needs_a_human_and_never_asks_the_model(
     model_server: ModelServer, demo_server: DemoServer, tmp_path: Path
 ) -> None:

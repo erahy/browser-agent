@@ -14,9 +14,9 @@ seven reproducible demo scenarios use it. A `finish` claim that fails the check 
 the model (bounded by `BROWSER_AGENT_MAX_GOAL_RETRIES`) so it keeps working. Runs can be traced to
 disk (`run.json` plus a screenshot per step), and `python -m browser_agent.demo` runs every
 scenario with tracing. `python -m browser_agent run` works on any goal and start page with a
-configured model server. The model can write a short plan, see it again each turn and revise it. A
-bounded `wait` action covers content that appears after a delay. Recovery
-strategies beyond "tell the model what failed" are not built.
+configured model server, and verifies the result when given `--expect-*` options. The model can
+write a short plan, see it again each turn and revise it. A bounded `wait` action covers content that
+appears after a delay. Recovery strategies beyond "tell the model what failed" are not built.
 
 ## What exists today
 
@@ -417,11 +417,30 @@ login form.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | `finished`: the model reported the goal as achieved. Nothing verified it, and the output says so |
-| 1 | the run ended any other way (`needs_human`, a limit, a model or browser error) |
+| 0 | with a goal check: it was met. Without one: the model reported the goal as achieved; nothing verified it, and the output says so |
+| 1 | the run ended any other way (goal check not met or not checkable, `needs_human`, a limit, a model or browser error) |
 | 2 | nothing was run: arguments, settings, model server or browser launch |
 
-See [docs/adr/0012-run-command.md](docs/adr/0012-run-command.md).
+To have the claim verified, say what must be true at the end:
+
+```powershell
+.venv\Scripts\python -m browser_agent run "Open the cheapest laptop that is in stock" `
+    --start-url http://127.0.0.1:8765/ --expect-url "laptops/[\w-]+\.html$" --expect-text "In stock"
+```
+
+| Option | Must hold when the model says it is done |
+|---|---|
+| `--expect-url REGEX` | the final page's URL matches |
+| `--expect-text TEXT` | the final page shows the text (repeatable) |
+| `--expect-answer TEXT` | the model's answer contains the text (repeatable) |
+
+A claim that fails is sent back to the model, up to `BROWSER_AGENT_MAX_GOAL_RETRIES` times (default
+1). The model is told which kind of fact is missing, not the expected value. The output lists every
+criterion with its result. The checks are literal: they are worth as much as the facts you choose,
+and a fact that is already true on the start page proves nothing.
+
+See [docs/adr/0012-run-command.md](docs/adr/0012-run-command.md) and
+[docs/adr/0013-goal-checks-for-run.md](docs/adr/0013-goal-checks-for-run.md).
 
 From code:
 

@@ -2,14 +2,18 @@
 
 Runs one goal on one site with the model server set by ``BROWSER_AGENT_LLM_*`` and prints how the
 run ended. The server is checked before a browser starts, so a wrong URL, key or model name is one
-line on stderr. There is no goal check for a free-form goal: a finished run is the model's claim,
-and the output says so.
+line on stderr.
+
+Without an ``--expect-*`` option a finished run is only the model's claim, and the output says so.
+With one or more, they form a :class:`GoalCheck`: a claim that fails it goes back to the model
+(within ``BROWSER_AGENT_MAX_GOAL_RETRIES``) and the exit code is 0 only if the check is met.
 """
 
 import argparse
 import asyncio
 import json
 import logging
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -30,11 +34,13 @@ from browser_agent.console import (
 from browser_agent.decision.models import ActDecision, StepRecord
 from browser_agent.decision.openai_compat import OpenAICompatDecisionModel
 from browser_agent.errors import BrowserLaunchError, DecisionProviderError
+from browser_agent.evaluation import GoalCheck, GoalVerdict
 
 EXIT_FINISHED: Final = 0
-"""The model reported the goal as achieved (its claim; nothing verified it)."""
+"""The goal check was met, or without one the model reported the goal as achieved (its claim)."""
 EXIT_NOT_FINISHED: Final = 1
-"""The run ended any other way: a human is needed, a limit was hit, the model or page failed."""
+"""The run ended any other way: the goal check was not met or could not be checked, a human is
+needed, a limit was hit, the model or page failed."""
 EXIT_NOT_STARTED: Final = 2
 """Nothing ran: bad arguments or settings, no usable model server, or no browser."""
 
@@ -61,6 +67,17 @@ def goal_text(value: str) -> str:
     return value.strip()
 
 
+def url_pattern(value: str) -> str:
+    """Argument type: a regular expression that is not blank."""
+    try:
+        re.compile(value)
+    except re.error as error:
+        raise argparse.ArgumentTypeError(f"not a valid regular expression: {error}") from error
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be empty")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m browser_agent", description="Autonomous browser agent on Playwright."
@@ -72,8 +89,9 @@ def _parser() -> argparse.ArgumentParser:
         description=(
             "Opens URL in Chromium and lets the OpenAI-compatible model server set by "
             "BROWSER_AGENT_LLM_* work on GOAL. The run stops at CAPTCHAs and login forms. Exit "
-            "codes: 0 the model reported the goal as achieved (not verified), 1 the run ended "
-            "any other way, 2 nothing was run (arguments, settings, model server, browser)."
+            "codes: 0 the model reported the goal as achieved and every --expect-* option held "
+            "(without one the claim is not verified), 1 the run ended any other way, 2 nothing "
+            "was run (arguments, settings, model server, browser)."
         ),
     )
     run.add_argument("goal", type=goal_text, help="What to achieve, in plain language.")
@@ -86,9 +104,47 @@ def _parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="also write run.json and a screenshot per step to a new folder under DIR",
     )
+    expect = run.add_argument_group(
+        "goal check",
+        "Facts that must hold when the model says it is done. They are not shown to the model; a "
+        "claim that fails one is sent back to it, up to BROWSER_AGENT_MAX_GOAL_RETRIES times.",
+    )
+    expect.add_argument(
+        "--expect-url",
+        type=url_pattern,
+        metavar="REGEX",
+        help="regular expression to find in the URL of the final page",
+    )
+    expect.add_argument(
+        "--expect-text",
+        type=goal_text,
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="text the final page must show, ignoring case and spacing (repeatable)",
+    )
+    expect.add_argument(
+        "--expect-answer",
+        type=goal_text,
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="text the model's answer must contain, ignoring case and spacing (repeatable)",
+    )
     run.add_argument("--headed", action="store_true", help="show the browser window")
     run.add_argument("-v", "--verbose", action="store_true", help="log every step to stderr")
     return parser
+
+
+def goal_check(args: argparse.Namespace) -> GoalCheck | None:
+    """The check made of the ``--expect-*`` options; None when none was given."""
+    if not (args.expect_url or args.expect_text or args.expect_answer):
+        return None
+    return GoalCheck(
+        url_pattern=args.expect_url,
+        page_text=tuple(args.expect_text),
+        answer_text=tuple(args.expect_answer),
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -115,13 +171,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings = settings.model_copy(update={"headless": False})
 
     try:
-        run = asyncio.run(_check_and_run(args.goal, args.start_url, model, settings, trace_dir))
+        run = asyncio.run(
+            _check_and_run(args.goal, args.start_url, goal_check(args), model, settings, trace_dir)
+        )
     except DecisionProviderError as error:
         return _refuse(f"model server not usable: {error}\n{SERVER_HINT}")
     except BrowserLaunchError as error:
         return _refuse(f"{error}\nInstall it with `python -m playwright install chromium`.")
     print(format_outcome(run))
-    return EXIT_FINISHED if run.succeeded else EXIT_NOT_FINISHED
+    achieved = run.succeeded if run.verdict is None else run.goal_met
+    return EXIT_FINISHED if achieved else EXIT_NOT_FINISHED
 
 
 def _refuse(message: str) -> int:
@@ -132,6 +191,7 @@ def _refuse(message: str) -> int:
 async def _check_and_run(
     goal: str,
     url: str,
+    check: GoalCheck | None,
     model: OpenAICompatDecisionModel,
     settings: BrowserSettings,
     trace_dir: Path | None,
@@ -141,7 +201,8 @@ async def _check_and_run(
         await model.check_server()
         print(f"Model: {model.name} at {model.base_url}", flush=True)
         async with BrowserSession(settings) as session:
-            return await BrowserAgent(session, model, trace_dir=trace_dir).run(goal, start_url=url)
+            agent = BrowserAgent(session, model, trace_dir=trace_dir)
+            return await agent.run(goal, start_url=url, check=check)
 
 
 def describe_step(step: StepRecord) -> str:
@@ -153,6 +214,13 @@ def describe_step(step: StepRecord) -> str:
     else:
         what = step.decision.kind
     return f"{step.index}. {what}" + (f" [failed: {step.error}]" if step.failed else "")
+
+
+def describe_verdict(verdict: GoalVerdict) -> list[str]:
+    return [
+        f"Check:  {verdict.status} ({verdict.reason})",
+        *(f"  {c.status}: {c.criterion} ({c.detail})" for c in verdict.criteria),
+    ]
 
 
 def format_outcome(run: AgentRun) -> str:
@@ -169,6 +237,8 @@ def format_outcome(run: AgentRun) -> str:
         lines.append(f"Data:   {json.dumps(run.data, ensure_ascii=False)}")
     if run.trace_dir is not None:
         lines.append(f"Trace:  {run.trace_dir}")
-    if run.succeeded:
+    if run.verdict is not None:
+        lines += describe_verdict(run.verdict)
+    elif run.succeeded:
         lines.append("Not verified: this is the model's claim; no goal check was given.")
     return "\n".join(lines)

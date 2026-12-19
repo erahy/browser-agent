@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-18 (session 14)
+Last updated: 2026-12-19 (session 15)
 
 ## Objective
 
@@ -15,8 +15,9 @@ tests run against a local demo site, not fragile third-party websites.
 src/browser_agent/
   config.py         BrowserSettings (BROWSER_AGENT_* env vars, validated)
   errors.py         BrowserAgentError hierarchy (launch, navigation, timeout, screenshot)
-  cli.py            python -m browser_agent run "<goal>" --start-url URL (console.py: output
-                    helpers shared with the demo)
+  cli.py            python -m browser_agent run "<goal>" --start-url URL [--expect-url REGEX]
+                    [--expect-text TEXT] [--expect-answer TEXT] (console.py: output helpers
+                    shared with the demo)
   demo_server.py    serves demo_site/ on an ephemeral 127.0.0.1 port (background thread)
   browser/          BrowserSession lifecycle, NavigationResult, DialogEvent/PageErrorEvent
   observation/      observe.js (runs in page), PageObservation models (with per-page
@@ -79,14 +80,16 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 9 | DOM-based interaction | Done (data-agent-id targeting with live pre-checks) |
 | 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`, bounded `wait` for late content with timeouts as data; no strategies) |
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`; no viewer) |
-| 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run) |
+| 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
 | 13 | Reproducible demo scenarios | Done (7 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; `python -m browser_agent.demo`) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0012, CI on GitHub Actions; no Docker) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0013, CI on GitHub Actions; no Docker) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; test-only scenario) |
 
 Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
 (observation, planning, action execution) are done in code; on 2026-12-17 CI came first, then the
-login-wall stop and the general `run` command (both committed 2026-12-18). Next: Docker.
+login-wall stop and the general `run` command (both committed 2026-12-18). Next: Docker (planned for
+2026-12-19, postponed because Docker Desktop was not running and the open question, Chromium's
+sandbox for a non-root user, needs a local image to answer).
 
 Earlier: Week 2 (Core functionality, Dec 10–16). Ahead of plan (goal
 verification was planned for Week 4). The OpenAI-compatible provider exists and drives a real
@@ -176,6 +179,12 @@ or a key.
   http(s) without credentials. Provider errors during a run are logged without a traceback. 18 new
   tests, 5 of them running the command as a process with real Chromium, ADR 0012.
 
+- 2026-12-19 (session 15): goal checks for `run`: `--expect-url REGEX`, `--expect-text TEXT` and
+  `--expect-answer TEXT` (the last two repeatable) build a `GoalCheck`, so a failed claim goes back to
+  the model within `BROWSER_AGENT_MAX_GOAL_RETRIES`. With a check, exit code 0 means it was met
+  (`not_met` and `unverifiable` are 1) and the output lists every criterion. Unusable expectations are
+  usage errors. 8 new tests, 2 of them running the command with real Chromium, ADR 0013.
+
 ## Remaining tasks
 
 - A live run of the scenarios with a real model (Ollama not installed here, no API key).
@@ -228,8 +237,9 @@ or a key.
   decision schema in `json_schema` mode, and how a local model does on the scenarios, is unknown.
   In `json_schema` mode the schema is not repeated in the prompt.
 - The demo's `/models` pre-check rejects a model the server does not list; there is no skip flag.
-- `run` has no goal check, so exit code 0 means "the model said it is done". `needs_human` ends the
-  run; there is no way to sign in by hand and continue.
+- `run` without an `--expect-*` option still exits 0 when "the model said it is done". An expectation
+  that already holds on the start page proves nothing, and the command does not notice. `needs_human`
+  ends the run; there is no way to sign in by hand and continue.
 - The login-wall stop is a visible password field in the main frame, nothing more. It also stops
   at sign-up and change-password forms and at header sign-in boxes (on a site with one on every
   page, every run stops on its first page; there is no opt-out). It misses username-first steps
@@ -239,6 +249,11 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-19 (session 15): `pytest` 372 passed (real headless Chromium included), `ruff check`,
+`ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
+meets 7 of 7 goal checks. `run` with a goal check was driven by a localhost server with prepared
+replies, not by a language model.
 
 2026-12-18 (session 14): `pytest` 364 passed (real headless Chromium included), `ruff check`,
 `ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
@@ -314,6 +329,8 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
   limit; `finish` is a claim.
 - ADR 0004: literal goal checks written in advance, three verdicts with failure first, verdict
   kept apart from run status, scenarios in the package with scripted solutions.
+- ADR 0013: `run` expectations map to `GoalCheck`; only a met check exits 0; the model is never told
+  the expected values.
 - ADR 0011: the loop stops at a visible password field like at a CAPTCHA, before the model is
   asked, with the existing `needs_human` status; the simple signal's false positives and negatives
   are written down; the login-wall scenario stays out of `SCENARIOS` so the demo keeps "N of N met".
@@ -337,8 +354,8 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
    it open).
 2. A live run of the seven scenarios and of `run` with Ollama once it is installed with a model
    pulled (user action), with and without plans.
-3. Optional goal checks on the command line (`--expect-text`, `--expect-url`) mapped to `GoalCheck`,
-   so a `run` can be verified and a rejected claim retried.
+3. A run that ends in an unexpected exception still writes its `run.json` (today only the
+   screenshots are left).
 
 ## Exact next step
 

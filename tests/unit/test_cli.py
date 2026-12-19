@@ -8,8 +8,9 @@ import pytest
 from browser_agent import cli
 from browser_agent.actions import FillAction
 from browser_agent.agent import AgentRun
-from browser_agent.cli import EXIT_NOT_STARTED, format_outcome, main, start_url
+from browser_agent.cli import EXIT_NOT_STARTED, format_outcome, goal_check, main, start_url
 from browser_agent.decision import ActDecision, FinishDecision, StepRecord
+from browser_agent.evaluation import GoalCheck, verify_goal
 
 URL = "http://shop.test/"
 
@@ -49,6 +50,34 @@ def test_usage_errors_exit_with_2(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as caught:
         main(argv)
     assert caught.value.code == EXIT_NOT_STARTED
+
+
+@pytest.mark.parametrize(
+    ("option", "problem"),
+    [
+        (["--expect-url", "laptops/["], "not a valid regular expression"),
+        (["--expect-url", " "], "must not be empty"),
+        (["--expect-text", " "], "must not be empty"),
+        (["--expect-answer", ""], "must not be empty"),
+    ],
+)
+def test_unusable_expectations_are_usage_errors(
+    option: list[str], problem: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["run", "goal", "--start-url", URL, *option])
+    assert caught.value.code == EXIT_NOT_STARTED
+    assert f"argument {option[0]}: {problem}" in capsys.readouterr().err
+
+
+def test_expectations_become_one_goal_check() -> None:
+    parse = cli._parser().parse_args
+    argv = ["run", "goal", "--start-url", URL]
+    assert goal_check(parse(argv)) is None
+    argv += ["--expect-text", "In stock", "--expect-text", "$999", "--expect-answer", "Pico"]
+    assert goal_check(parse([*argv, "--expect-url", r"laptops/\w+"])) == GoalCheck(
+        url_pattern=r"laptops/\w+", page_text=("In stock", "$999"), answer_text=("Pico",)
+    )
 
 
 def test_a_missing_model_name_is_reported(capsys: pytest.CaptureFixture[str]) -> None:
@@ -113,3 +142,22 @@ def test_the_outcome_lists_steps_without_the_text_that_was_typed() -> None:
     assert "typed-text" not in output
     assert 'Data:   {"count": 2}' in output
     assert output.endswith("Not verified: this is the model's claim; no goal check was given.")
+
+
+def test_the_outcome_shows_the_goal_check_instead_of_the_unverified_note() -> None:
+    check = GoalCheck(url_pattern="/laptops/", answer_text=("Pico 12",))
+    verdict = verify_goal(check, answer="The Pico 12", data={}, observation=None)
+    run = AgentRun(
+        goal="Find it",
+        status="finished",
+        reason="the model reported the goal as achieved",
+        answer="The Pico 12",
+        final_url=URL,
+        duration_ms=1,
+        verdict=verdict,
+    )
+    output = format_outcome(run)
+    assert "Check:  unverifiable (1 of 2 criteria could not be checked: " in output
+    assert "  unverifiable: url matches //laptops// (no final page was observed)" in output
+    assert "  passed: answer mentions 'Pico 12' (found in the answer)" in output
+    assert "Not verified" not in output
