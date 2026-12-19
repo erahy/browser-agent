@@ -7,6 +7,7 @@ not a language model. The tests cover the command's wiring, not how well a model
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -17,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from browser_agent.cli import EXIT_INTERRUPTED, main
 from browser_agent.demo_server import DemoServer
 from browser_agent.tracing import RunTrace
 
@@ -260,3 +262,33 @@ def test_a_model_the_server_does_not_list_is_refused_before_the_run(
     assert done.returncode == 2
     assert done.stdout == ""
     assert "model 'other' is not listed" in done.stderr
+
+
+def test_ctrl_c_ends_the_command_with_130_and_a_trace(
+    model_server: ModelServer,
+    demo_server: DemoServer,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # In this process, because Windows cannot send Ctrl+C to one child process only.
+    def press_ctrl_c(prompt: str) -> dict[str, Any]:
+        signal.raise_signal(signal.SIGINT)
+        return {"kind": "finish", "answer": "too late"}
+
+    model_server.replies = [press_ctrl_c]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("BROWSER_AGENT_LLM_BASE_URL", model_server.base_url)
+    monkeypatch.setenv("BROWSER_AGENT_LLM_MODEL", "test-model")
+
+    code = main(
+        ["run", "Find laptops", "--start-url", demo_server.url("search.html"), "--trace-dir", "out"]
+    )
+
+    assert code == EXIT_INTERRUPTED == 130
+    assert "interrupted: the run was stopped before it ended" in capsys.readouterr().err
+    (folder,) = (tmp_path / "out").iterdir()
+    assert f"run interrupted while deciding step 1; trace: {folder}" in caplog.text
+    trace = RunTrace.model_validate_json((folder / "run.json").read_text(encoding="utf-8"))
+    assert trace.status == "interrupted"

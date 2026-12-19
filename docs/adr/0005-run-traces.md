@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-09
+- Amended by: ADR 0014 (runs that crash or are interrupted are written too)
 
 ## Context
 

@@ -6,24 +6,36 @@ The decision models are ScriptedDecisionModel (deterministic replay, not an LLM)
 import asyncio
 import io
 import json
+import signal
 import sys
 from pathlib import Path
 
 import pytest
 
 from browser_agent import demo
-from browser_agent.actions import FillAction, WaitAction, WaitOutcome
+from browser_agent.actions import (
+    Action,
+    ActionExecutor,
+    ActionOutcome,
+    ClickAction,
+    FillAction,
+    WaitAction,
+    WaitOutcome,
+)
 from browser_agent.agent import BrowserAgent
 from browser_agent.browser import BrowserSession
 from browser_agent.config import BrowserSettings
 from browser_agent.decision import (
     ActDecision,
+    Decision,
+    DecisionContext,
     FinishDecision,
     ScriptedDecisionModel,
     element_id,
 )
 from browser_agent.demo_server import DemoServer
 from browser_agent.evaluation import GoalCheck
+from browser_agent.observation import PageObservation
 from browser_agent.scenarios import (
     PRICE_FROM_PRODUCT_PAGE,
     SCENARIOS,
@@ -299,3 +311,82 @@ def test_demo_output_survives_a_stream_that_cannot_encode_the_answer(
     stdout.flush()
     assert exit_code == 0
     assert b"answer:  cost \\u2265 5 \\u4e07" in raw.getvalue()
+
+
+class ExecutorWithABug(ActionExecutor):
+    async def perform(
+        self, action: Action, observation: PageObservation, *, include_hidden: bool = False
+    ) -> ActionOutcome:
+        if isinstance(action, ClickAction):
+            raise ZeroDivisionError("a bug in the executor")
+        return await super().perform(action, observation, include_hidden=include_hidden)
+
+
+async def test_an_unexpected_exception_leaves_a_trace_and_reaches_the_caller(
+    settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    model = ScriptedDecisionModel(
+        [
+            lambda ctx: ActDecision(
+                action=FillAction(agent_id=element_id(ctx, label="Keywords"), text="Ryzen"),
+                reason="search",
+            ),
+            lambda ctx: ActDecision(
+                action=ClickAction(agent_id=element_id(ctx, tag="button", name="Search")),
+                reason="submit",
+            ),
+        ]
+    )
+    async with BrowserSession(settings) as session:
+        agent = BrowserAgent(session, model, executor=ExecutorWithABug(session), trace_dir=tmp_path)
+        with pytest.raises(ZeroDivisionError, match="a bug in the executor"):
+            await agent.run("Find Ryzen laptops", start_url=demo_server.url("search.html"))
+
+    (folder,) = await asyncio.to_thread(lambda: list(tmp_path.iterdir()))
+    trace = RunTrace.model_validate_json((folder / RUN_FILE).read_text(encoding="utf-8"))
+    assert trace.status == "crashed"
+    assert trace.reason == (
+        "crashed while performing step 2 (act click): ZeroDivisionError: a bug in the executor"
+    )
+    assert [step.index for step in trace.steps] == [1]
+    assert png_files(folder) == [FINAL_SCREENSHOT, "step-001.png"]
+
+
+class InterruptedModel:
+    """Presses Ctrl+C while the second decision is pending."""
+
+    name = "interrupted"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def decide(self, context: DecisionContext) -> Decision:
+        self.calls += 1
+        if self.calls == 1:
+            return ActDecision(
+                action=FillAction(agent_id=element_id(context, label="Keywords"), text="Ryzen"),
+                reason="search",
+            )
+        signal.raise_signal(signal.SIGINT)
+        await asyncio.sleep(30)
+        raise AssertionError("the run was not cancelled")
+
+
+def test_ctrl_c_leaves_a_trace_of_the_steps_so_far(
+    settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with BrowserSession(settings) as session:
+            agent = BrowserAgent(session, InterruptedModel(), trace_dir=tmp_path)
+            await agent.run("Find Ryzen laptops", start_url=demo_server.url("search.html"))
+
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(run())
+
+    (folder,) = tmp_path.iterdir()
+    trace = RunTrace.model_validate_json((folder / RUN_FILE).read_text(encoding="utf-8"))
+    assert trace.status == "interrupted"
+    assert trace.reason == "interrupted while deciding step 2: CancelledError"
+    assert [step.index for step in trace.steps] == [1]
+    assert trace.final_url == demo_server.url("search.html")
+    assert png_files(folder) == ["step-001.png"]

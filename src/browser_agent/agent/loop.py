@@ -34,7 +34,8 @@ claims are never sent back: nothing failed, so there is nothing for the model to
 
 With ``trace_dir``, every run is also written to disk by :mod:`browser_agent.tracing`: a
 screenshot after each recorded step and at the end, and ``run.json``. Without it nothing is
-written.
+written. A traced run that ends in an unexpected exception, or is cancelled (Ctrl+C), still gets
+its ``run.json`` before the exception goes on to the caller.
 """
 
 import logging
@@ -179,7 +180,14 @@ class BrowserAgent:
             model=self._model.name,
             screenshot=lambda path: session.page.screenshot(path=path),
         )
-        run = await _Run(self, goal, check, recorder).execute(start_url)
+        state = _Run(self, goal, check, recorder)
+        try:
+            run = await state.execute(start_url)
+        except BaseException as error:
+            await recorder.abandon(
+                error, doing=state.doing, plan=state.plan, duration_ms=state.elapsed_ms()
+            )
+            raise
         await recorder.finish(run)
         return run.model_copy(update={"trace_dir": recorder.folder})
 
@@ -207,6 +215,11 @@ class _Run:
         self.failures_in_a_row = 0
         self.last_rejected: StepRecord | None = None
         self.started = time.perf_counter()
+        self.doing = "opening the start page"
+        """What the run is busy with, for the trace of a run that never gets to its end."""
+
+    def elapsed_ms(self) -> int:
+        return round((time.perf_counter() - self.started) * 1000)
 
     async def execute(self, start_url: str | None) -> AgentRun:
         session = self.agent._session
@@ -230,6 +243,7 @@ class _Run:
                 step=index,
                 max_steps=self.max_steps,
             )
+            self.doing = f"deciding step {index}"
             try:
                 decision = await self.agent._model.decide(context)
             except InvalidDecisionError as error:
@@ -346,6 +360,7 @@ class _Run:
             self.plan, steps=decision.plan, position=decision.plan_step, at_step=index
         )
         session = self.agent._session
+        self.doing = f"performing step {index} (act {decision.action.kind})"
         try:
             outcome = await self.agent._executor.perform(decision.action, observation)
         except BrowserAgentError as error:
@@ -429,6 +444,6 @@ class _Run:
             steps=tuple(self.steps),
             plan=self.plan,
             final_url=url,
-            duration_ms=round((time.perf_counter() - self.started) * 1000),
+            duration_ms=self.elapsed_ms(),
             verdict=verdict,
         )

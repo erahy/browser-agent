@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-19 (session 15)
+Last updated: 2026-12-19 (session 16)
 
 ## Objective
 
@@ -79,10 +79,10 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 8 | State verification | Done for actions (change report) and goals (GoalCheck verdicts); no LLM judge for open-ended goals |
 | 9 | DOM-based interaction | Done (data-agent-id targeting with live pre-checks) |
 | 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`, bounded `wait` for late content with timeouts as data; no strategies) |
-| 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`; no viewer) |
+| 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
 | 13 | Reproducible demo scenarios | Done (7 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; `python -m browser_agent.demo`) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0013, CI on GitHub Actions; no Docker) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0014, CI on GitHub Actions; no Docker) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; test-only scenario) |
 
 Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
@@ -185,6 +185,11 @@ or a key.
   (`not_met` and `unverifiable` are 1) and the output lists every criterion. Unusable expectations are
   usage errors. 8 new tests, 2 of them running the command with real Chromium, ADR 0013.
 
+- 2026-12-19 (session 16): a traced run that raises or is cancelled still writes `run.json`, with the
+  trace-only statuses `crashed` / `interrupted`, the steps so far and what it was doing; the exception
+  goes on to the caller. Trace `format_version` 2 (1 still loads). `run` exits 130 on Ctrl+C without a
+  traceback. 9 new test cases, with a real SIGINT in two of them; ADR 0014.
+
 ## Remaining tasks
 
 - A live run of the scenarios with a real model (Ollama not installed here, no API key).
@@ -214,8 +219,8 @@ or a key.
   failed-step log).
 
 - `AgentRun.steps` keeps the raw text of a `fill` the executor refused as sensitive input; only
-  the trace masks it. A run that raises an unexpected exception leaves step screenshots but no
-  `run.json`. Traced `duration_ms` includes screenshot time.
+  the trace masks it. A killed process, or Ctrl+C during the final screenshot, leaves no `run.json`.
+  Traced `duration_ms` includes screenshot time.
 
 - Observation covers the main frame only; iframes are checked only for CAPTCHA markers;
   shadow DOM is not traversed.
@@ -249,6 +254,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-19 (session 16): `pytest` 381 passed (real headless Chromium included), `ruff check`,
+`ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
+meets 7 of 7 goal checks. No live model run.
 
 2026-12-19 (session 15): `pytest` 372 passed (real headless Chromium included), `ruff check`,
 `ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
@@ -354,8 +363,8 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
    it open).
 2. A live run of the seven scenarios and of `run` with Ollama once it is installed with a model
    pulled (user action), with and without plans.
-3. A run that ends in an unexpected exception still writes its `run.json` (today only the
-   screenshots are left).
+3. An opt-out or a narrower rule for the login-wall stop on sites with a sign-in box on every page,
+   once a real run shows how often it gets in the way.
 
 ## Exact next step
 

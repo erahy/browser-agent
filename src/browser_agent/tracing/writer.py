@@ -13,6 +13,10 @@ Layout of one trace::
 A screenshot that cannot be taken is recorded as ``screenshot: null`` with
 ``screenshot_error`` and never ends the run.
 
+A run that raises instead of ending is written too, as ``crashed`` (an unexpected exception) or
+``interrupted`` (cancelled, for example by Ctrl+C), with the steps recorded until then. Those two
+statuses exist only here: there is no :class:`AgentRun` for such a run.
+
 Values the page masks stay masked: the text of a ``fill`` aimed at a masked field (password,
 one-time code, card data), or refused as sensitive input, is replaced with :data:`MASK`.
 """
@@ -24,7 +28,7 @@ import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -42,6 +46,10 @@ MASK = "********"
 RUN_FILE = "run.json"
 FINAL_SCREENSHOT = "final.png"
 SLUG_MAX_CHARS = 40
+CRASH_SCREENSHOT_TIMEOUT_S = 5.0
+"""A browser that crashed the run may not answer; the original error must still come out."""
+
+type TraceStatus = RunStatus | Literal["crashed", "interrupted"]
 
 type Screenshotter = Callable[[Path], Awaitable[object]]
 """Writes a PNG of the current page to the given path."""
@@ -61,12 +69,14 @@ class RunTrace(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    format_version: Literal[1] = 1
+    format_version: Literal[1, 2] = Field(
+        default=2, description="2 added the statuses crashed and interrupted; 1 still loads."
+    )
     goal: str
     start_url: str | None
     model: str = Field(description="Name of the decision model that drove the run.")
     started_at: datetime
-    status: RunStatus
+    status: TraceStatus
     reason: str
     answer: str | None
     data: dict[str, JsonValue]
@@ -185,11 +195,7 @@ class RunTraceRecorder:
     async def finish(self, run: AgentRun) -> RunTrace:
         """Take the final screenshot and write ``run.json``."""
         name, error = await self._capture(FINAL_SCREENSHOT)
-        trace = RunTrace(
-            goal=self._goal,
-            start_url=self._start_url,
-            model=self._model,
-            started_at=self._started_at,
+        trace = self._trace(
             status=run.status,
             reason=run.reason,
             answer=run.answer,
@@ -198,21 +204,77 @@ class RunTraceRecorder:
             duration_ms=run.duration_ms,
             verdict=run.verdict,
             plan=run.plan,
-            steps=tuple(self._steps),
             final_screenshot=name,
             final_screenshot_error=error,
         )
-        await asyncio.to_thread(
-            (self.folder / RUN_FILE).write_text, trace.model_dump_json(indent=2), encoding="utf-8"
-        )
+        await asyncio.to_thread(self._write, trace)
         return trace
 
-    async def _capture(self, name: str) -> tuple[str | None, str | None]:
+    async def abandon(
+        self, error: BaseException, *, doing: str, plan: Plan | None, duration_ms: int
+    ) -> None:
+        """Write ``run.json`` for a run that ``error`` stopped while it was ``doing`` something.
+
+        The caller re-raises ``error``, so nothing here may replace it: a trace that cannot be
+        written is logged. After an interrupt nothing is awaited, because the event loop is
+        shutting down; the final screenshot is skipped. The reason keeps only the first line of the
+        error, since the rest (a Playwright call log) can repeat text that was typed.
+        """
+        crashed = isinstance(error, Exception)
+        screenshot: str | None = None
+        screenshot_error: str | None = "not taken: the run was interrupted"
+        if crashed:
+            screenshot, screenshot_error = await self._capture(
+                FINAL_SCREENSHOT, timeout_s=CRASH_SCREENSHOT_TIMEOUT_S
+            )
+        status: TraceStatus = "crashed" if crashed else "interrupted"
+        what = _first_line(error) if crashed else type(error).__name__
         try:
-            await self._screenshot(self.folder / name)
+            self._write(
+                self._trace(
+                    status=status,
+                    reason=f"{status} while {doing}: {what}",
+                    answer=None,
+                    data={},
+                    final_url=self._steps[-1].url if self._steps else None,
+                    duration_ms=duration_ms,
+                    verdict=None,
+                    plan=plan,
+                    final_screenshot=screenshot,
+                    final_screenshot_error=screenshot_error,
+                )
+            )
+        except Exception:
+            logger.exception("the trace of the %s run could not be written", status)
+        else:
+            logger.warning("run %s while %s; trace: %s", status, doing, self.folder)
+
+    def _trace(self, **outcome: Any) -> RunTrace:
+        return RunTrace(
+            goal=self._goal,
+            start_url=self._start_url,
+            model=self._model,
+            started_at=self._started_at,
+            steps=tuple(self._steps),
+            **outcome,
+        )
+
+    def _write(self, trace: RunTrace) -> None:
+        (self.folder / RUN_FILE).write_text(trace.model_dump_json(indent=2), encoding="utf-8")
+
+    async def _capture(
+        self, name: str, *, timeout_s: float | None = None
+    ) -> tuple[str | None, str | None]:
+        try:
+            async with asyncio.timeout(timeout_s):
+                await self._screenshot(self.folder / name)
         except Exception as error:
-            message = str(error).strip().splitlines()
-            detail = f"{type(error).__name__}: {message[0] if message else 'no message'}"
+            detail = _first_line(error)
             logger.warning("trace screenshot %s failed: %s", name, detail)
             return None, detail
         return name, None
+
+
+def _first_line(error: BaseException) -> str:
+    message = str(error).strip().splitlines()
+    return f"{type(error).__name__}: {message[0] if message else 'no message'}"

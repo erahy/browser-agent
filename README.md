@@ -159,6 +159,8 @@ appears after a delay. Recovery strategies beyond "tell the model what failed" a
   each run to its own folder (`<UTC start>-<goal slug>`): a PNG after every recorded step,
   `final.png`, and `run.json` (goal, start URL, model name, status, answer and data, verdict with
   per-criterion results, steps with their screenshot file names). `run.trace_dir` says where.
+  A run that crashes or is stopped with Ctrl+C is written as well, as `crashed` or `interrupted`,
+  with the steps so far ([ADR 0014](docs/adr/0014-traces-of-unfinished-runs.md)).
   A screenshot that fails is recorded as `screenshot: null` with the error, and the run goes on.
   The text of a `fill` aimed at a masked field (or refused as sensitive input) is written as
   `********`. A rejected `finish` claim is a step with its `goal_check`. Without `trace_dir`
@@ -355,7 +357,8 @@ Each trace folder holds `step-001.png` ... `step-NNN.png`, `final.png` and `run.
 The step's `result` (the full `ActionResult`) and `goal_check` (null here; set on finish steps
 of checked runs) are left out above.
 `RunTrace.model_validate_json(...)` reads a `run.json` back. The trace format is described in
-[docs/adr/0005-run-traces.md](docs/adr/0005-run-traces.md).
+[docs/adr/0005-run-traces.md](docs/adr/0005-run-traces.md) and
+[docs/adr/0014-traces-of-unfinished-runs.md](docs/adr/0014-traces-of-unfinished-runs.md).
 
 ## Using a real model
 
@@ -420,6 +423,7 @@ login form.
 | 0 | with a goal check: it was met. Without one: the model reported the goal as achieved; nothing verified it, and the output says so |
 | 1 | the run ended any other way (goal check not met or not checkable, `needs_human`, a limit, a model or browser error) |
 | 2 | nothing was run: arguments, settings, model server or browser launch |
+| 130 | interrupted with Ctrl+C; with `--trace-dir`, `run.json` holds the steps so far |
 
 To have the claim verified, say what must be true at the end:
 

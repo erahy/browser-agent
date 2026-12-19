@@ -43,6 +43,8 @@ EXIT_NOT_FINISHED: Final = 1
 needed, a limit was hit, the model or page failed."""
 EXIT_NOT_STARTED: Final = 2
 """Nothing ran: bad arguments or settings, no usable model server, or no browser."""
+EXIT_INTERRUPTED: Final = 130
+"""Stopped with Ctrl+C; 128 + SIGINT, as shells report it. A trace is still written."""
 
 
 def start_url(value: str) -> str:
@@ -91,7 +93,7 @@ def _parser() -> argparse.ArgumentParser:
             "BROWSER_AGENT_LLM_* work on GOAL. The run stops at CAPTCHAs and login forms. Exit "
             "codes: 0 the model reported the goal as achieved and every --expect-* option held "
             "(without one the claim is not verified), 1 the run ended any other way, 2 nothing "
-            "was run (arguments, settings, model server, browser)."
+            "was run (arguments, settings, model server, browser), 130 interrupted with Ctrl+C."
         ),
     )
     run.add_argument("goal", type=goal_text, help="What to achieve, in plain language.")
@@ -178,6 +180,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _refuse(f"model server not usable: {error}\n{SERVER_HINT}")
     except BrowserLaunchError as error:
         return _refuse(f"{error}\nInstall it with `python -m playwright install chromium`.")
+    except KeyboardInterrupt:
+        print("interrupted: the run was stopped before it ended", file=sys.stderr)
+        return EXIT_INTERRUPTED
     print(format_outcome(run))
     achieved = run.succeeded if run.verdict is None else run.goal_met
     return EXIT_FINISHED if achieved else EXIT_NOT_FINISHED

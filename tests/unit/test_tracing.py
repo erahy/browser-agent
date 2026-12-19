@@ -22,6 +22,7 @@ from browser_agent.tracing import (
     mask_step,
     slugify,
 )
+from browser_agent.tracing import writer as writer_module
 
 URL = "http://127.0.0.1:8000/account.html"
 SECRET = "hunter2-secret"
@@ -186,7 +187,7 @@ async def test_run_json_round_trips_with_screenshot_names(tmp_path: Path) -> Non
     raw = (recorder.folder / RUN_FILE).read_text(encoding="utf-8")
     assert RunTrace.model_validate_json(raw) == trace
     document = json.loads(raw)
-    assert document["format_version"] == 1
+    assert document["format_version"] == 2
     assert document["goal"] == "Find laptops"
     assert document["start_url"] == "http://127.0.0.1:8000/search.html"
     assert document["model"] == "scripted"
@@ -308,3 +309,84 @@ def test_steps_written_before_goal_checks_existed_still_load() -> None:
     step = StepRecord.model_validate(old)
     assert step.goal_check is None
     assert not step.rejected_finish
+
+
+def written(recorder: RunTraceRecorder) -> RunTrace:
+    return RunTrace.model_validate_json((recorder.folder / RUN_FILE).read_text(encoding="utf-8"))
+
+
+async def test_a_crashed_run_is_written_with_its_steps(tmp_path: Path) -> None:
+    recorder = begin(tmp_path)
+    step = StepRecord(
+        index=1, decision=ActDecision(action=ClickAction(agent_id="e1"), reason="go"), url=URL
+    )
+    await recorder.record_step(step, observation(element("e1")))
+
+    await recorder.abandon(
+        RuntimeError(f"Locator.fill: Protocol error\nCall log:\n  - fill({SECRET!r})"),
+        doing="performing step 2 (act fill)",
+        plan=None,
+        duration_ms=7,
+    )
+
+    trace = written(recorder)
+    assert trace.status == "crashed"
+    assert trace.reason == (
+        "crashed while performing step 2 (act fill): RuntimeError: Locator.fill: Protocol error"
+    )
+    assert [s.screenshot for s in trace.steps] == ["step-001.png"]
+    assert trace.final_url == URL
+    assert trace.final_screenshot == FINAL_SCREENSHOT
+    assert (trace.answer, trace.verdict, trace.duration_ms) == (None, None, 7)
+    assert SECRET not in (recorder.folder / RUN_FILE).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), KeyboardInterrupt()])
+async def test_an_interrupted_run_is_written_without_a_final_screenshot(
+    tmp_path: Path, error: BaseException
+) -> None:
+    recorder = begin(tmp_path)
+
+    await recorder.abandon(error, doing="deciding step 1", plan=None, duration_ms=7)
+
+    trace = written(recorder)
+    assert trace.status == "interrupted"
+    assert trace.reason == f"interrupted while deciding step 1: {type(error).__name__}"
+    assert trace.steps == ()
+    assert trace.final_url is None
+    assert trace.final_screenshot is None
+    assert trace.final_screenshot_error == "not taken: the run was interrupted"
+
+
+async def test_a_browser_that_does_not_answer_cannot_hold_up_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def hang(path: Path) -> None:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(writer_module, "CRASH_SCREENSHOT_TIMEOUT_S", 0.05)
+    recorder = begin(tmp_path, screenshot=hang)
+
+    await recorder.abandon(ValueError("boom"), doing="deciding step 1", plan=None, duration_ms=7)
+
+    trace = written(recorder)
+    assert trace.final_screenshot is None
+    assert trace.final_screenshot_error == "TimeoutError: no message"
+
+
+async def test_a_trace_that_cannot_be_written_does_not_hide_the_crash(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    recorder = begin(tmp_path)
+    (recorder.folder / RUN_FILE).mkdir()
+
+    await recorder.abandon(ValueError("boom"), doing="deciding step 1", plan=None, duration_ms=7)
+
+    assert "the trace of the crashed run could not be written" in caplog.text
+
+
+async def test_a_version_1_trace_still_loads(tmp_path: Path) -> None:
+    recorder = begin(tmp_path)
+    trace = await recorder.finish(finished_run(()))
+    old = {**trace.model_dump(mode="json"), "format_version": 1}
+    assert RunTrace.model_validate(old).status == "finished"
