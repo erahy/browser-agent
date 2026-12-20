@@ -130,7 +130,8 @@ class NavigateAction(_Action):
 
 
 class GoBackAction(_Action):
-    """Go back one entry in the session history."""
+    """Go back one entry in the history. At the start of the history of a tab that an action opened,
+    close the tab and return to the page it was opened from."""
 
     kind: Literal["go_back"] = "go_back"
 
@@ -306,6 +307,11 @@ class ActionResult(BaseModel):
     navigated: bool = Field(description="The main frame navigated, same-document included.")
     http_status: int | None = Field(
         default=None, description="Status of the document the action loaded, if it loaded one."
+    )
+    tab: Literal["opened", "closed"] | None = Field(
+        default=None,
+        description="opened: the action opened a tab, which is now the current page. closed: the "
+        "current tab was closed and the page it was opened from is current again.",
     )
     dialogs: tuple[DialogEvent, ...] = ()
     page_errors: tuple[PageErrorEvent, ...] = ()

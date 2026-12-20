@@ -38,7 +38,10 @@ _UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 class BrowserSession:
-    """One Chromium browser, context and page, closed on exit even when the body raises.
+    """One Chromium browser and context, closed on exit even when the body raises.
+
+    :attr:`page` is the tab being worked on. A tab that an action opened becomes the current one
+    with :meth:`follow_tab`; when it closes, the tab it was opened from is current again.
 
     Unexpected JavaScript dialogs are answered automatically (dismissed, except
     ``beforeunload`` which is accepted so navigations are not blocked) and recorded
@@ -51,7 +54,7 @@ class BrowserSession:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
-        self._page: Page | None = None
+        self._tabs: list[Page] = []
         self._events: list[BrowserEvent] = []
         self._screenshot_count = 0
 
@@ -77,13 +80,32 @@ class BrowserSession:
 
     @property
     def is_started(self) -> bool:
-        return self._page is not None
+        return bool(self._tabs)
 
     @property
     def page(self) -> Page:
-        if self._page is None:
+        """The current tab: the last one followed that is still open."""
+        if not self._tabs:
             raise SessionNotStartedError("The browser session is not started.")
-        return self._page
+        return next((tab for tab in reversed(self._tabs) if not tab.is_closed()), self._tabs[0])
+
+    def follow_tab(self, tab: Page) -> None:
+        """Make ``tab``, opened from the current page, the current one."""
+        self._tabs = [*(page for page in self._tabs if not page.is_closed()), tab]
+
+    async def close_tab(self) -> bool:
+        """Close the current tab and return to the one it was opened from.
+
+        Returns False, closing nothing, when the current tab is the only one.
+        """
+        current = self.page
+        if all(tab is current or tab.is_closed() for tab in self._tabs):
+            return False
+        try:
+            await current.close()
+        except PlaywrightError as exc:
+            raise BrowserError(f"Could not close the tab: {_first_line(exc)}") from exc
+        return True
 
     async def start(self) -> None:
         if self._playwright is not None:
@@ -96,7 +118,7 @@ class BrowserSession:
             self._context.set_default_navigation_timeout(self.settings.navigation_timeout_ms)
             self._context.on("dialog", self._on_dialog)
             self._context.on("weberror", self._on_web_error)
-            self._page = await self._context.new_page()
+            self._tabs = [await self._context.new_page()]
         except PlaywrightError as exc:
             await self.close()
             raise BrowserLaunchError(f"Could not start Chromium: {_first_line(exc)}") from exc
@@ -106,7 +128,7 @@ class BrowserSession:
 
     async def close(self) -> None:
         context, browser, playwright = self._context, self._browser, self._playwright
-        self._page = None
+        self._tabs = []
         self._context = None
         self._browser = None
         self._playwright = None

@@ -24,7 +24,11 @@ def verify_action(
     new_document = before.document_id != after.document_id
     changes: list[str] = []
 
-    if new_document:
+    if result.tab == "opened":
+        changes.append("Opened in a new tab, now the current page; go_back returns from it")
+    elif result.tab == "closed":
+        changes.append("The tab was closed; back on the page it was opened from")
+    if new_document and result.tab != "closed":
         changes.append("A new document was loaded (element ids restarted)")
     if before.url != after.url:
         changes.append(f"URL changed from {before.url} to {after.url}")

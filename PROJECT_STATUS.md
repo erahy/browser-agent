@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-19 (session 16)
+Last updated: 2026-12-20 (session 17)
 
 ## Objective
 
@@ -82,7 +82,7 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
 | 13 | Reproducible demo scenarios | Done (7 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; `python -m browser_agent.demo`) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0014, CI on GitHub Actions; no Docker) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0015, CI on GitHub Actions; no Docker) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; test-only scenario) |
 
 Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
@@ -190,6 +190,11 @@ or a key.
   goes on to the caller. Trace `format_version` 2 (1 still loads). `run` exits 130 on Ctrl+C without a
   traceback. 9 new test cases, with a real SIGINT in two of them; ADR 0014.
 
+- 2026-12-20 (session 17): tabs opened by a click, a form or a key press are followed, however slow
+  their server is; `go_back` closes them again (`BrowserSession.follow_tab` / `close_tab`,
+  `ActionResult.tab`). The login-wall and CAPTCHA stops apply in the new tab. 16 new tests with real
+  Chromium, ADR 0015.
+
 ## Remaining tasks
 
 - A live run of the scenarios with a real model (Ollama not installed here, no API key).
@@ -228,7 +233,9 @@ or a key.
 - Launch-failure cleanup in `BrowserSession.start()` is not covered by a test.
 - Only headless mode has been exercised.
 - Demo sign-in is intentionally not implemented (the page says so).
-- Popups/new tabs opened by an action are not followed; navigations started later than one
+- New tabs (ADR 0015): the model cannot choose between tabs; if an action opens several, the last one is
+  followed; unused tabs stay open until the session ends; downloads are ignored.
+- Navigations and tabs started later than one
   animation frame after an action (e.g. timers) are not waited for.
 - Elements hidden with `opacity: 0` (custom-styled checkboxes) count as not visible.
 - `select` picks a single option; some Playwright error mappings rely on message text.
@@ -254,6 +261,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-20 (session 17): `pytest` 397 passed (real headless Chromium included; the 16 tab tests also
+passed 5 times on their own), `ruff check`, `ruff format --check`, `mypy src` (strict, 33 source files)
+clean; `python -m browser_agent.demo` meets 7 of 7 goal checks. No live model run.
 
 2026-12-19 (session 16): `pytest` 381 passed (real headless Chromium included), `ruff check`,
 `ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
@@ -338,6 +349,8 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
   limit; `finish` is a claim.
 - ADR 0004: literal goal checks written in advance, three verdicts with failure first, verdict
   kept apart from run status, scenarios in the package with scripted solutions.
+- ADR 0015: one current page that follows the tab an action opens, instead of a tab list for the model;
+  a tab on its way is recognised by its navigation request, not by waiting a fixed time.
 - ADR 0013: `run` expectations map to `GoalCheck`; only a met check exits 0; the model is never told
   the expected values.
 - ADR 0011: the loop stops at a visible password field like at a CAPTCHA, before the model is
@@ -367,6 +380,9 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
    once a real run shows how often it gets in the way.
 
 ## Exact next step
+
+(Carried over: Docker Desktop was not running on 2026-12-20 either. Without Docker, take this instead: a
+demo scenario whose result opens in a new tab, scripted, with a goal check on the page it returns to.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and

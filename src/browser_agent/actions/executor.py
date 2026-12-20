@@ -20,7 +20,7 @@ import time
 from collections.abc import Coroutine
 from functools import cache
 from importlib.resources import files
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Frame, Locator, Page, Request, Response
@@ -62,6 +62,7 @@ from browser_agent.errors import (
     ElementNotFoundError,
     ElementNotVisibleError,
     InvalidActionError,
+    ObservationError,
     OptionNotFoundError,
     SensitiveInputBlockedError,
     StaleObservationError,
@@ -136,6 +137,9 @@ _WAIT_PROBE_SCRIPT = """({ text, captchaSelector }) => {
 }"""
 
 _WAIT_POLL_S = 0.1
+
+# A tab that appears during one of these was opened by the page on its own.
+_NEVER_OPENS_TAB = (NavigateAction, GoBackAction, ScrollAction, WaitAction)
 
 _CONTEXT_DESTROYED = "Execution context was destroyed"
 
@@ -238,6 +242,59 @@ class _NavigationTracker:
             self.settled.set()
 
 
+class _NewTabTracker:
+    """Watches for a tab that one action opens.
+
+    Playwright reports a tab only once its first response arrives, which on a slow server is long
+    after the click has returned. Its navigation request is reported at once, though without a
+    frame, because the tab does not exist yet. That is how a tab is known to be on its way.
+    """
+
+    def __init__(self, page: Page) -> None:
+        self._context = page.context
+        self._request: Request | None = None
+        self.tab: Page | None = None
+        self.http_status: int | None = None
+        self.failure: tuple[str, str] | None = None
+        self.settled = asyncio.Event()
+        self.settled.set()
+
+    def attach(self) -> None:
+        self._context.on("request", self._on_request)
+        self._context.on("response", self._on_response)
+        self._context.on("requestfailed", self._on_request_failed)
+        self._context.on("page", self._on_page)
+
+    def detach(self) -> None:
+        self._context.remove_listener("request", self._on_request)
+        self._context.remove_listener("response", self._on_response)
+        self._context.remove_listener("requestfailed", self._on_request_failed)
+        self._context.remove_listener("page", self._on_page)
+
+    def _on_request(self, request: Request) -> None:
+        if not request.is_navigation_request():
+            return
+        try:
+            _ = request.frame
+        except PlaywrightError:
+            self._request = request
+            self.failure = None
+            self.settled.clear()
+
+    def _on_response(self, response: Response) -> None:
+        if response.request is self._request:
+            self.http_status = response.status
+
+    def _on_request_failed(self, request: Request) -> None:
+        if request is self._request:
+            self.failure = (request.url, request.failure or "navigation failed")
+            self.settled.set()
+
+    def _on_page(self, tab: Page) -> None:
+        self.tab = tab
+        self.settled.set()
+
+
 class ActionExecutor:
     """Executes actions in a :class:`BrowserSession` page, targeting ``data-agent-id``.
 
@@ -246,6 +303,9 @@ class ActionExecutor:
     that contain one, are never acted on, and a ``wait`` is refused on a page that shows a
     CAPTCHA, so waiting cannot be used to sit one out. A ``wait`` never takes longer than the
     ``max_wait_ms`` setting.
+
+    When an action on an element or a key press opens a tab, the session moves to it, and going
+    back from its first page closes it (ADR 0015). Tabs a page opens at other times are left alone.
     """
 
     def __init__(self, session: BrowserSession, *, allow_sensitive_input: bool = False) -> None:
@@ -269,7 +329,17 @@ class ActionExecutor:
         are compared like for like.
         """
         result = await self.execute(action, observation)
-        after = await observe_page(self._session.page, include_hidden=include_hidden)
+        page = self._session.page
+        try:
+            after = await observe_page(page, include_hidden=include_hidden)
+        except ObservationError:
+            if self._session.page is page:
+                raise
+            # The tab closed itself after the action was over.
+            result = result.model_copy(
+                update={"tab": "closed", "url_after": self._session.page.url}
+            )
+            after = await observe_page(self._session.page, include_hidden=include_hidden)
         verification = verify_action(action, result, observation, after)
         return ActionOutcome(result=result, verification=verification, observation=after)
 
@@ -279,20 +349,31 @@ class ActionExecutor:
         events_before = len(self._session.events)
         url_before = page.url
         tracker = _NavigationTracker(page)
+        new_tab = _NewTabTracker(page)
         failure: ActionFailure | None = None
         effects = _Effects()
         started = time.perf_counter()
         tracker.attach()
+        new_tab.attach()
         try:
             try:
-                effects = await self._dispatch(page, action, observation)
+                try:
+                    effects = await self._dispatch(page, action, observation)
+                except ActionExecutionError:
+                    if self._session.page is page:
+                        raise  # otherwise the action closed its own tab, which is an outcome
                 await self._settle(page, action, tracker)
+                if isinstance(action, GoBackAction) and not tracker.navigated:
+                    await self._session.close_tab()
+                elif not isinstance(action, _NEVER_OPENS_TAB):
+                    await self._follow_new_tab(action, new_tab)
                 if isinstance(action, WaitAction) and effects.wait is not None:
                     self._require_wait_met(action, effects.wait)
             except ActionFailedError as exc:
                 failure = ActionFailure.from_error(exc)
-            if tracker.failure is not None:
-                url, reason = tracker.failure
+            failed_navigation = tracker.failure or new_tab.failure
+            if failed_navigation is not None:
+                url, reason = failed_navigation
                 code = net_error_code(reason)
                 if code != "ERR_ABORTED":
                     raise ActionNavigationError(
@@ -304,16 +385,23 @@ class ActionExecutor:
                     )
         finally:
             tracker.detach()
+            new_tab.detach()
         duration_ms = round((time.perf_counter() - started) * 1000)
         new_events = self._session.events[events_before:]
+        current = self._session.page
+        tab: Literal["opened", "closed"] | None = None
+        if current is not page:
+            tab = "closed" if page.is_closed() else "opened"
+        http_status = tracker.http_status if tracker.navigated else None
         return ActionResult(
             action=action,
             success=failure is None,
             error=failure,
             url_before=url_before,
-            url_after=page.url,
+            url_after=current.url,
             navigated=tracker.navigated,
-            http_status=tracker.http_status if tracker.navigated else None,
+            http_status=new_tab.http_status if tab == "opened" else http_status,
+            tab=tab,
             dialogs=tuple(e for e in new_events if isinstance(e, DialogEvent)),
             page_errors=tuple(e for e in new_events if isinstance(e, PageErrorEvent)),
             selected_option=effects.selected_option,
@@ -569,6 +657,27 @@ class ActionExecutor:
                 ) from exc
             except PlaywrightError:
                 pass  # navigated again meanwhile; the result reports the final URL
+
+    async def _follow_new_tab(self, action: Action, new_tab: _NewTabTracker) -> None:
+        """If the action opened a tab, make it the session's page and wait for it to load."""
+        timeout_ms = self._navigation_timeout_ms
+        timed_out = ActionTimeoutError(
+            action_kind=action.kind, agent_id=action.target_id, timeout_ms=timeout_ms
+        )
+        try:
+            await asyncio.wait_for(new_tab.settled.wait(), timeout_ms / 1000)
+        except TimeoutError as exc:
+            raise timed_out from exc
+        tab = new_tab.tab
+        if new_tab.failure is not None or tab is None or tab.is_closed():
+            return
+        self._session.follow_tab(tab)
+        try:
+            await tab.wait_for_load_state("load", timeout=timeout_ms)
+        except PlaywrightTimeoutError as exc:
+            raise timed_out from exc
+        except PlaywrightError:
+            pass  # closed or navigated again meanwhile; the result reports the final page
 
     async def _guard(self, action: Action, call: Coroutine[Any, Any, T]) -> T:
         """Await a Playwright call and translate its errors into action errors."""

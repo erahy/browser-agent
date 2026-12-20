@@ -27,7 +27,7 @@ appears after a delay. Recovery strategies beyond "tell the model what failed" a
   `browser_agent.config.LLMSettings` (`BROWSER_AGENT_LLM_*`).
 - **Browser session** (`browser_agent.browser.BrowserSession`): async context manager that
   launches Chromium with one context and page, applies the viewport and default timeouts, and
-  always closes, even when the body raises.
+  always closes, even when the body raises. `session.page` is the current tab.
   - `navigate(url)` returns a `NavigationResult` (final URL, HTTP status, timing). HTTP error
     statuses are reported in the result; timeouts raise `NavigationTimeoutError`, network
     failures raise `NavigationFailedError` with the Chromium `net::ERR_*` code.
@@ -57,6 +57,10 @@ appears after a delay. Recovery strategies beyond "tell the model what failed" a
     `sensitive_input_blocked` and `captcha_blocked`. `result.raise_for_error()` raises the matching typed error.
     Timeouts (`ActionTimeoutError`) and navigations that produce no document
     (`ActionNavigationError`) raise.
+  - When a click, a submitted form or a key press opens a new tab, the session moves to it and waits
+    for it to load (`result.tab == "opened"`); `go_back` at the start of its history closes it and
+    returns to the page it was opened from. Tabs a page opens on its own are ignored. See
+    [ADR 0015](docs/adr/0015-new-tabs.md).
   - The executor never types into password, one-time-code or card fields unless it was built
     with `allow_sensitive_input=True`, and never acts on a CAPTCHA element or a form that
     contains one.
