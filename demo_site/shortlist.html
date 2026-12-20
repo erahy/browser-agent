@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Shortlist - Laptop Shop (demo)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <span class="brand">Laptop Shop (demo)</span>
+    <nav>
+      <a href="index.html">Catalog</a>
+      <a href="search.html">Search</a>
+      <a href="account.html">Account</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Shortlist</h1>
+    <p class="muted">Spec sheets open in a new tab. Reloading this page clears it.</p>
+    <table id="shortlist">
+      <tr>
+        <td>Aero 16 Pro</td>
+        <td><a target="_blank" href="laptops/aero-16-pro.html" data-model="Aero 16 Pro">Spec sheet of Aero 16 Pro</a></td>
+        <td><button type="button" value="Aero 16 Pro">Choose Aero 16 Pro</button></td>
+      </tr>
+      <tr>
+        <td>Lumen 15 Studio</td>
+        <td><a target="_blank" href="laptops/lumen-15-studio.html" data-model="Lumen 15 Studio">Spec sheet of Lumen 15 Studio</a></td>
+        <td><button type="button" value="Lumen 15 Studio">Choose Lumen 15 Studio</button></td>
+      </tr>
+    </table>
+    <p id="opened"></p>
+    <p id="chosen" role="status"></p>
+  </main>
+  <script>
+    // Kept in this page only, so it also shows that coming back did not reload the page.
+    const links = Array.from(document.querySelectorAll("a[data-model]"));
+    const opened = new Set();
+    links.forEach((link) => link.addEventListener("click", () => {
+      opened.add(link);
+      const names = links.filter((each) => opened.has(each)).map((each) => each.dataset.model);
+      document.getElementById("opened").textContent =
+        `Spec sheets opened (${names.length}): ${names.join(", ")}`;
+    }));
+    document.querySelectorAll("#shortlist button").forEach((button) => {
+      button.addEventListener("click", () => {
+        document.getElementById("chosen").textContent = `Chosen: ${button.value}`;
+      });
+    });
+  </script>
+</body>
+</html>

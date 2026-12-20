@@ -39,4 +39,6 @@ new one. Product lists and search results open links this way all the time.
 - A script that opens a tab later than the moment the executor gives handlers to run is not noticed.
 - A link that downloads a file leaves the session on its page; the download itself is not handled.
 - `ActionResult.tab` is an optional addition to `run.json`, so its `format_version` stays 2.
-- Tested with real Chromium on pages served by the tests. No scripted demo scenario uses it.
+- Tested with real Chromium on pages served by the tests, and shown by the demo scenario
+  `choose-after-comparing-tabs` (added 2026-12-20). Its goal check needs text that the first page loses
+  on a reload, so it also proves that `go_back` returned to the page that was left.

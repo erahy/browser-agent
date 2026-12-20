@@ -192,7 +192,7 @@ def test_demo_runs_every_scenario_and_reports_where_traces_are(
     assert "  rejected claim at step 1: The Aero 16 Pro costs $1,499." in output
     assert "    failed: data['price'] == '$1,349' (got '$1,499')" in output
     assert "  rejected claim at step 3: 0 matching laptop(s): none" in output
-    assert "[6/7] fix-shipping-form-error" in output
+    assert "[6/8] fix-shipping-form-error" in output
     assert "  failed step 2: element_not_found: " in output
 
 

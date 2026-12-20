@@ -5,7 +5,7 @@ The decision models are ScriptedDecisionModel (deterministic replay, not an LLM)
 
 import pytest
 
-from browser_agent.actions import FillAction, SubmitAction, WaitAction
+from browser_agent.actions import FillAction, NavigateAction, SubmitAction, WaitAction
 from browser_agent.agent import AgentRun, BrowserAgent
 from browser_agent.browser import BrowserSession
 from browser_agent.config import BrowserSettings
@@ -20,6 +20,7 @@ from browser_agent.decision import (
 from browser_agent.demo_server import DemoServer
 from browser_agent.observation import observe_page
 from browser_agent.scenarios import (
+    CHOOSE_AFTER_COMPARING_TABS,
     EXTRACT_DETAIL_SPECS,
     FIX_SHIPPING_FORM_ERROR,
     PRICE_FROM_PRODUCT_PAGE,
@@ -313,7 +314,56 @@ async def test_finishing_on_the_shipping_error_is_not_met(
     assert "page shows 'Shipping confirmed'" in failed
 
 
-@pytest.mark.parametrize("path", ["slow-search.html", "shipping.html", "stock-list.html"])
+async def test_two_tabs_are_read_and_the_first_page_is_kept(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    scenario = CHOOSE_AFTER_COMPARING_TABS
+    model = ScriptedDecisionModel(scenario.scripted_solution())
+    async with BrowserSession(settings) as session:
+        run = await BrowserAgent(session, model).run(
+            scenario.goal, start_url=demo_server.url(scenario.start_path), check=scenario.check
+        )
+        assert len(session.page.context.pages) == 1, "both spec sheet tabs were closed again"
+
+    assert run.goal_met
+    assert run.answer == "Chose the Lumen 15 Studio, the lighter one at 1.8 kg."
+    assert [step.result.tab for step in run.steps if step.result is not None] == [
+        "opened",
+        "closed",
+        "opened",
+        "closed",
+        None,
+    ]
+    assert [step.url.rsplit("/", 1)[1] for step in run.steps[:4]] == [
+        "aero-16-pro.html",
+        "shortlist.html",
+        "lumen-15-studio.html",
+        "shortlist.html",
+    ]
+
+
+async def test_returning_by_address_instead_of_going_back_is_not_met(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    # Loading the shortlist again looks the same but loses what the page knew.
+    steps = CHOOSE_AFTER_COMPARING_TABS.scripted_solution()
+    steps.insert(
+        4,
+        ActDecision(
+            action=NavigateAction(url=demo_server.url("shortlist.html")), reason="open it again"
+        ),
+    )
+    no_retries = settings.model_copy(update={"max_goal_retries": 0})
+    run = await run_scenario(no_retries, demo_server, CHOOSE_AFTER_COMPARING_TABS, steps)
+
+    assert run.verdict is not None
+    failed = [c.criterion for c in run.verdict.criteria if c.status == "failed"]
+    assert failed == ["page shows 'Spec sheets opened (2): Aero 16 Pro, Lumen 15 Studio'"]
+
+
+@pytest.mark.parametrize(
+    "path", ["slow-search.html", "shipping.html", "stock-list.html", "shortlist.html"]
+)
 async def test_new_demo_pages_raise_no_human_hand_off_signals(
     session: BrowserSession, demo_server: DemoServer, path: str
 ) -> None:

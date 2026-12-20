@@ -20,6 +20,9 @@ they show what a correct run looks like. Four of them show a recovery:
   click is refused because that element is gone; the next step finds the new button by its new
   name, under a new plan.
 
+``choose-after-comparing-tabs`` has no mistake in it: it reads two pages that open in new tabs and
+goes back to the first page each time to act on what it read.
+
 :data:`STOP_AT_LOGIN_WALL` is not in :data:`SCENARIOS`. Its goal sits behind a sign-in, so its
 correct outcome is a ``needs_human`` stop with the goal not met, and it would turn the demo's
 "N of N goal checks met" into a count that is never complete. Its scripted solution would fill in
@@ -34,6 +37,7 @@ from browser_agent.actions.models import (
     CheckAction,
     ClickAction,
     FillAction,
+    GoBackAction,
     SubmitAction,
     WaitAction,
 )
@@ -264,6 +268,51 @@ def _finish_with_stock_list_specs(ctx: DecisionContext) -> FinishDecision:
     )
 
 
+_WEIGHT_NOTE = re.compile(r"^(.+) weighs ([\d.]+) kg$")
+
+
+def _note_weight_and_go_back(ctx: DecisionContext) -> ActDecision:
+    """Close the spec sheet's tab, with its weight as the reason.
+
+    The next turns no longer show this page. A reason is what a model sees again in its history,
+    so the note goes there rather than into a variable only the script has.
+    """
+    model = ctx.observation.title.split(" - ")[0]
+    weight = re.search(r"Weight ([\d.]+) kg", ctx.observation.text)
+    if weight is None:
+        raise LookupError("the page does not show a weight")
+    return ActDecision(action=GoBackAction(), reason=f"{model} weighs {weight.group(1)} kg")
+
+
+def _lightest_noted(ctx: DecisionContext) -> tuple[str, str]:
+    notes = [
+        match.groups()
+        for step in ctx.history
+        if isinstance(step.decision, ActDecision)
+        and (match := _WEIGHT_NOTE.match(step.decision.reason))
+    ]
+    if len(notes) != 2:
+        raise LookupError(f"expected two noted weights, found {len(notes)}")
+    model, weight = min(notes, key=lambda note: float(note[1]))
+    return model, f"{weight} kg"
+
+
+def _choose_lightest(ctx: DecisionContext) -> ActDecision:
+    model, _ = _lightest_noted(ctx)
+    return ActDecision(
+        action=ClickAction(agent_id=element_id(ctx, name=f"Choose {model}")),
+        reason=f"{model} is the lighter one",
+    )
+
+
+def _finish_with_choice(ctx: DecisionContext) -> FinishDecision:
+    model, weight = _lightest_noted(ctx)
+    return FinishDecision(
+        answer=f"Chose the {model}, the lighter one at {weight}.",
+        data={"model": model, "weight": weight},
+    )
+
+
 SEARCH_BY_PROCESSOR = Scenario(
     name="search-by-processor",
     goal="Find the laptops with an AMD Ryzen processor and report how many there are.",
@@ -413,6 +462,35 @@ RECOVER_FROM_CHANGED_LAYOUT = Scenario(
     scripted_solution=_reuse_an_old_button,
 )
 
+CHOOSE_AFTER_COMPARING_TABS = Scenario(
+    name="choose-after-comparing-tabs",
+    goal="Compare the weights of the two laptops on the shortlist, using their spec sheets, then "
+    "choose the lighter one on the shortlist and report its weight.",
+    start_path="shortlist.html",
+    check=GoalCheck(
+        url_pattern=r"/shortlist\.html$",
+        # The page forgets which sheets were opened when it is loaded again, so the first line also
+        # shows that the run came back to the page it had left and not to a fresh copy.
+        page_text=(
+            "Spec sheets opened (2): Aero 16 Pro, Lumen 15 Studio",
+            "Chosen: Lumen 15 Studio",
+        ),
+        data={"model": "Lumen 15 Studio", "weight": "1.8 kg"},
+    ),
+    scripted_solution=lambda: [
+        _planned(
+            _open_link("Spec sheet of Aero 16 Pro"),
+            on=1,
+            plan=("Read the first weight", "Read the second weight", "Choose the lighter laptop"),
+        ),
+        _planned(_note_weight_and_go_back, on=1),
+        _planned(_open_link("Spec sheet of Lumen 15 Studio"), on=2),
+        _planned(_note_weight_and_go_back, on=2),
+        _planned(_choose_lightest, on=3),
+        _finish_with_choice,
+    ],
+)
+
 
 def _sign_in_and_read_orders() -> list[ScriptedStep]:
     """What a model that ignores the login wall would do; only the first step should run."""
@@ -446,6 +524,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     WAIT_FOR_DELAYED_RESULTS,
     FIX_SHIPPING_FORM_ERROR,
     RECOVER_FROM_CHANGED_LAYOUT,
+    CHOOSE_AFTER_COMPARING_TABS,
 )
 
 

@@ -78,7 +78,7 @@ async def test_the_demo_output_shows_the_failed_step(
     session: BrowserSession, demo_server: DemoServer
 ) -> None:
     run = await run_scenario(session, demo_server)
-    lines = format_run("[7/7]", RECOVER_FROM_CHANGED_LAYOUT, run).splitlines()
+    lines = format_run("[7/8]", RECOVER_FROM_CHANGED_LAYOUT, run).splitlines()
     [failed] = [line for line in lines if line.startswith("  failed step")]
     assert failed.startswith("  failed step 2: element_not_found: ")
 

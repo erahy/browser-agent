@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-20 (session 17)
+Last updated: 2026-12-20 (session 18)
 
 ## Objective
 
@@ -81,7 +81,7 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`, bounded `wait` for late content with timeouts as data; no strategies) |
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; no viewer) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
-| 13 | Reproducible demo scenarios | Done (7 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; `python -m browser_agent.demo`) |
+| 13 | Reproducible demo scenarios | Done (8 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; one across new tabs; `python -m browser_agent.demo`) |
 | 14 | Documentation and deployment | Partial (README, ADRs 0001-0015, CI on GitHub Actions; no Docker) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; test-only scenario) |
 
@@ -194,6 +194,10 @@ or a key.
   their server is; `go_back` closes them again (`BrowserSession.follow_tab` / `close_tab`,
   `ActionResult.tab`). The login-wall and CAPTCHA stops apply in the new tab. 16 new tests with real
   Chromium, ADR 0015.
+- 2026-12-20 (session 18): eighth demo scenario, `choose-after-comparing-tabs`, on the new page
+  `demo_site/shortlist.html`: two spec sheets open in new tabs, `go_back` closes each, and the choice is
+  made on the first page. The check needs text that page loses on a reload. 4 new test cases with real
+  Chromium, one showing that coming back by address instead is not met.
 
 ## Remaining tasks
 
@@ -261,6 +265,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-20 (session 18): `pytest` 401 passed (real headless Chromium included), `ruff check`,
+`ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
+meets 8 of 8 goal checks. No live model run.
 
 2026-12-20 (session 17): `pytest` 397 passed (real headless Chromium included; the 16 tab tests also
 passed 5 times on their own), `ruff check`, `ruff format --check`, `mypy src` (strict, 33 source files)
@@ -374,7 +382,7 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 1. Docker image for the demo and the `run` command (Docker Desktop runs on this PC when the user has
    it open).
-2. A live run of the seven scenarios and of `run` with Ollama once it is installed with a model
+2. A live run of the eight scenarios and of `run` with Ollama once it is installed with a model
    pulled (user action), with and without plans.
 3. An opt-out or a narrower rule for the login-wall stop on sites with a sign-in box on every page,
    once a real run shows how often it gets in the way.
@@ -382,12 +390,13 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 ## Exact next step
 
 (Carried over: Docker Desktop was not running on 2026-12-20 either. Without Docker, take this instead: a
-demo scenario whose result opens in a new tab, scripted, with a goal check on the page it returns to.)
+warning from `run` when every `--expect-*` condition about the page already holds on the start page,
+because such a check proves nothing about the run.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and
 the default command `python -m browser_agent.demo --trace-dir /tmp/traces`. Check whether Chromium's
 sandbox works for that user without extra container privileges; if it does not, document the
 trade-off in an ADR rather than silently passing `--no-sandbox`. Add `.dockerignore` and a CI job
-that builds the image and requires "7 of 7 scenario goal checks met", following
+that builds the image and requires "8 of 8 scenario goal checks met", following
 agent-orchestrator's `Dockerfile` and CI job.
