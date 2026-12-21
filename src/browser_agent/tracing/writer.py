@@ -89,6 +89,9 @@ class RunTrace(BaseModel):
     steps: tuple[TracedStep, ...]
     final_screenshot: str | None
     final_screenshot_error: str | None = None
+    warnings: tuple[str, ...] = Field(
+        default=(), description="The run's warnings; absent from traces written before them."
+    )
 
 
 def slugify(text: str, *, max_chars: int = SLUG_MAX_CHARS) -> str:
@@ -204,6 +207,7 @@ class RunTraceRecorder:
             duration_ms=run.duration_ms,
             verdict=run.verdict,
             plan=run.plan,
+            warnings=run.warnings,
             final_screenshot=name,
             final_screenshot_error=error,
         )

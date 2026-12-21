@@ -26,7 +26,10 @@ at the end, and a script that calls the command needs an exit code it can rely o
 ## Consequences
 
 - The check is only as good as its facts. One that already holds on the start page is met by a model
-  that does nothing, and the command does not detect that.
+  that does nothing, and the command does not detect that. (Changed on 2026-12-21: when every page
+  criterion, URL and page text, already holds on the start page, the loop records a warning in
+  `AgentRun.warnings` and the trace, and `run` prints it. It is a warning, not a refusal: an answer or
+  data criterion can still make the check meaningful, and the exit code keeps its meaning.)
 - A URL pattern is a regular expression run on the final URL without a time limit; it comes from the
   person who starts the command, not from a page or the model.
 - Tested as a process with real Chromium and a localhost server with prepared replies; whether a real

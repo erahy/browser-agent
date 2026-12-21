@@ -460,7 +460,9 @@ To have the claim verified, say what must be true at the end:
 A claim that fails is sent back to the model, up to `BROWSER_AGENT_MAX_GOAL_RETRIES` times (default
 1). The model is told which kind of fact is missing, not the expected value. The output lists every
 criterion with its result. The checks are literal: they are worth as much as the facts you choose,
-and a fact that is already true on the start page proves nothing.
+and a fact that is already true on the start page proves nothing. When every `--expect-url` and
+`--expect-text` condition already holds on the start page, the run logs a warning at once and ends its
+output with a `Warning:` line; the exit code does not change.
 
 See [docs/adr/0012-run-command.md](docs/adr/0012-run-command.md) and
 [docs/adr/0013-goal-checks-for-run.md](docs/adr/0013-goal-checks-for-run.md).

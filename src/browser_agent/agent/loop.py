@@ -59,7 +59,7 @@ from browser_agent.decision.models import (
 )
 from browser_agent.decision.plan import Plan, update_plan
 from browser_agent.errors import BrowserAgentError, DecisionProviderError
-from browser_agent.evaluation.goal import GoalCheck, GoalVerdict, verify_goal
+from browser_agent.evaluation.goal import GoalCheck, GoalVerdict, start_page_warning, verify_goal
 from browser_agent.observation.models import PageObservation
 from browser_agent.observation.observer import observe_page
 
@@ -119,6 +119,11 @@ class AgentRun(BaseModel):
     )
     trace_dir: Path | None = Field(
         default=None, description="Folder the run's trace was written to; None without tracing."
+    )
+    warnings: tuple[str, ...] = Field(
+        default=(),
+        description="Things that weaken the result without changing it, e.g. a goal check whose "
+        "page criteria already held on the start page.",
     )
 
     @property
@@ -214,6 +219,7 @@ class _Run:
         self.plan: Plan | None = None
         self.failures_in_a_row = 0
         self.last_rejected: StepRecord | None = None
+        self.warnings: list[str] = []
         self.started = time.perf_counter()
         self.doing = "opening the start page"
         """What the run is busy with, for the trace of a run that never gets to its end."""
@@ -233,6 +239,11 @@ class _Run:
         handoff = human_handoff_reason(observation)
         if handoff is not None:
             return self.finish("needs_human", handoff, url=observation.url)
+        if self.check is not None:
+            warning = start_page_warning(self.check, observation)
+            if warning is not None:
+                logger.warning("%s", warning)
+                self.warnings.append(warning)
 
         for index in range(1, self.max_steps + 1):
             context = DecisionContext(
@@ -446,4 +457,5 @@ class _Run:
             final_url=url,
             duration_ms=self.elapsed_ms(),
             verdict=verdict,
+            warnings=tuple(self.warnings),
         )

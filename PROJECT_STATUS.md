@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-20 (session 18)
+Last updated: 2026-12-21 (session 19)
 
 ## Objective
 
@@ -198,6 +198,11 @@ or a key.
   `demo_site/shortlist.html`: two spec sheets open in new tabs, `go_back` closes each, and the choice is
   made on the first page. The check needs text that page loses on a reload. 4 new test cases with real
   Chromium, one showing that coming back by address instead is not met.
+- 2026-12-21 (session 19): start-page warning. `start_page_warning` in `evaluation/goal.py` reports when
+  every page criterion of a goal check (URL pattern and page texts) already holds on the start page; the
+  loop logs it, keeps it in `AgentRun.warnings` and the trace (`RunTrace.warnings`, optional, so older
+  traces still load), and `run` ends its output with a `Warning:` line. Exit codes are unchanged. 10 new
+  test cases; ADR 0013 consequence updated. None of the eight demo scenarios triggers it.
 
 ## Remaining tasks
 
@@ -254,8 +259,10 @@ or a key.
   In `json_schema` mode the schema is not repeated in the prompt.
 - The demo's `/models` pre-check rejects a model the server does not list; there is no skip flag.
 - `run` without an `--expect-*` option still exits 0 when "the model said it is done". An expectation
-  that already holds on the start page proves nothing, and the command does not notice. `needs_human`
-  ends the run; there is no way to sign in by hand and continue.
+  that already holds on the start page proves nothing; the command now warns about it but still exits 0
+  when the check is met. The warning looks only at the start page: a page criterion that becomes true
+  on an unrelated page is not detected. `needs_human` ends the run; there is no way to sign in by hand
+  and continue.
 - The login-wall stop is a visible password field in the main frame, nothing more. It also stops
   at sign-up and change-password forms and at header sign-in boxes (on a site with one on every
   page, every run stops on its first page; there is no opt-out). It misses username-first steps
@@ -265,6 +272,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-21 (session 19): `pytest` 411 passed (real headless Chromium included), `ruff check`,
+`ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
+meets 8 of 8 goal checks, with no start-page warning. No live model run.
 
 2026-12-20 (session 18): `pytest` 401 passed (real headless Chromium included), `ruff check`,
 `ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
@@ -389,9 +400,11 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-20 either. Without Docker, take this instead: a
-warning from `run` when every `--expect-*` condition about the page already holds on the start page,
-because such a check proves nothing about the run.)
+(Carried over: Docker Desktop was not running on 2026-12-21 either. Without Docker, take this instead: in
+`run --headed`, when the run stops as `needs_human` at a login wall or CAPTCHA, ask on the terminal
+whether the person has dealt with it in the open window, then observe the page again and continue the
+same run, with the hand-off recorded as a step in the trace. Headless runs and non-terminal stdin keep
+stopping as now. The agent never fills the sign-in or solves the CAPTCHA itself.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and

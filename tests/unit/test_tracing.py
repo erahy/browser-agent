@@ -390,3 +390,15 @@ async def test_a_version_1_trace_still_loads(tmp_path: Path) -> None:
     trace = await recorder.finish(finished_run(()))
     old = {**trace.model_dump(mode="json"), "format_version": 1}
     assert RunTrace.model_validate(old).status == "finished"
+
+
+async def test_run_warnings_are_traced_and_older_traces_load_without_them(
+    tmp_path: Path,
+) -> None:
+    recorder = begin(tmp_path)
+    run = finished_run(()).model_copy(update={"warnings": ("checked too early",)})
+    await recorder.finish(run)
+    document = json.loads((recorder.folder / RUN_FILE).read_text(encoding="utf-8"))
+    assert document["warnings"] == ["checked too early"]
+    del document["warnings"]
+    assert RunTrace.model_validate(document).warnings == ()

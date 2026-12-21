@@ -246,4 +246,5 @@ def format_outcome(run: AgentRun) -> str:
         lines += describe_verdict(run.verdict)
     elif run.succeeded:
         lines.append("Not verified: this is the model's claim; no goal check was given.")
+    lines += [f"Warning: {warning}" for warning in run.warnings]
     return "\n".join(lines)

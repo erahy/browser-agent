@@ -195,6 +195,31 @@ def verify_goal(
     )
 
 
+def start_page_warning(check: GoalCheck, observation: PageObservation) -> str | None:
+    """A warning when every criterion about the page already holds on the start page.
+
+    Such criteria pass whatever the run does, so a ``met`` verdict proves less than it seems.
+    None when the check has no page criterion or one of them does not hold yet. Text in a
+    truncated page text that is not found counts as not holding.
+    """
+    held: list[str] = []
+    if check.url_pattern is not None:
+        if not re.search(check.url_pattern, observation.url):
+            return None
+        held.append(f"url matches /{check.url_pattern}/")
+    for expected in check.page_text:
+        if not _contains(observation.text, expected):
+            return None
+        held.append(f"page shows {expected!r}")
+    if not held:
+        return None
+    return (
+        "the start page already meets every page criterion of the goal check ("
+        + "; ".join(held)
+        + "), so they cannot show that the run reached its goal"
+    )
+
+
 def _normalize(text: str) -> str:
     return " ".join(text.split()).casefold()
 

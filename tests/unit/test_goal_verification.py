@@ -4,6 +4,7 @@ import pytest
 from pydantic import JsonValue, ValidationError
 
 from browser_agent.evaluation import GoalCheck, GoalVerdict, verify_goal
+from browser_agent.evaluation.goal import start_page_warning
 from browser_agent.observation.models import PageObservation, PageSignals
 from browser_agent.scenarios import SCENARIOS, scenario
 
@@ -198,3 +199,29 @@ class TestScenarios:
     def test_scripted_solutions_are_fresh_lists(self) -> None:
         first = SCENARIOS[0].scripted_solution()
         assert first is not SCENARIOS[0].scripted_solution()
+
+
+class TestStartPageWarning:
+    def test_page_criteria_that_already_hold_are_named(self) -> None:
+        check = GoalCheck(url_pattern=r"q=Ryzen", page_text=("2 RESULTS",), data={"count": 2})
+        assert start_page_warning(check, observation()) == (
+            "the start page already meets every page criterion of the goal check "
+            "(url matches /q=Ryzen/; page shows '2 RESULTS'), so they cannot show that the run "
+            "reached its goal"
+        )
+
+    @pytest.mark.parametrize(
+        "check",
+        [
+            GoalCheck(url_pattern=r"detail\.html", page_text=("2 results",)),
+            GoalCheck(url_pattern=r"q=Ryzen", page_text=("Pico 12",)),
+            GoalCheck(answer_text=("Lumen 13",), data={"count": 2}),
+        ],
+        ids=["url-not-yet", "text-not-yet", "no-page-criteria"],
+    )
+    def test_no_warning_unless_every_page_criterion_holds(self, check: GoalCheck) -> None:
+        assert start_page_warning(check, observation()) is None
+
+    def test_text_missing_from_a_truncated_page_does_not_count_as_holding(self) -> None:
+        page = observation(text="Search laptops", text_truncated=True)
+        assert start_page_warning(GoalCheck(page_text=("2 results",)), page) is None

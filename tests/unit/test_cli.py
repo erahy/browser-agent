@@ -161,3 +161,18 @@ def test_the_outcome_shows_the_goal_check_instead_of_the_unverified_note() -> No
     assert "  unverifiable: url matches //laptops// (no final page was observed)" in output
     assert "  passed: answer mentions 'Pico 12' (found in the answer)" in output
     assert "Not verified" not in output
+
+
+def test_the_outcome_ends_with_the_run_warnings() -> None:
+    run = AgentRun(
+        goal="Find it",
+        status="finished",
+        reason="the model reported the goal as achieved",
+        answer="The Pico 12",
+        final_url=URL,
+        duration_ms=1,
+        warnings=("the start page already meets every page criterion of the goal check",),
+    )
+    assert format_outcome(run).splitlines()[-1] == (
+        "Warning: the start page already meets every page criterion of the goal check"
+    )

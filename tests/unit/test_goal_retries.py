@@ -210,3 +210,25 @@ class TestOtherLimits:
             "the run ended as model_error after the finish claim at step 1 was rejected"
         )
         assert result.rejected_finishes == result.steps
+
+
+@pytest.mark.usefixtures("page")
+class TestStartPageWarning:
+    async def test_a_check_already_met_on_the_start_page_is_warned_about(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        result, _ = await run([RIGHT])
+
+        assert result.goal_met
+        (warning,) = result.warnings
+        assert warning.startswith("the start page already meets every page criterion")
+        assert "page shows '2 results'" in warning
+        assert warning in caplog.text
+
+    async def test_no_warning_when_the_page_criteria_do_not_hold_yet(self) -> None:
+        result, _ = await run([RIGHT], check=GoalCheck(page_text=("Lumen 13",)))
+        assert result.warnings == ()
+
+    async def test_no_warning_without_a_check(self) -> None:
+        result, _ = await run([RIGHT], check=None)
+        assert result.warnings == ()
