@@ -1,14 +1,25 @@
 """``python -m browser_agent run``: what is refused before a browser starts, and the output."""
 
 import argparse
+import asyncio
+import io
+import time
 from pathlib import Path
 
 import pytest
 
 from browser_agent import cli
 from browser_agent.actions import FillAction
-from browser_agent.agent import AgentRun
-from browser_agent.cli import EXIT_NOT_STARTED, format_outcome, goal_check, main, start_url
+from browser_agent.agent import AgentRun, HumanHandoff
+from browser_agent.cli import (
+    EXIT_NOT_STARTED,
+    format_outcome,
+    goal_check,
+    human_helper,
+    main,
+    start_url,
+)
+from browser_agent.console import TerminalHelper
 from browser_agent.decision import ActDecision, FinishDecision, StepRecord
 from browser_agent.evaluation import GoalCheck, verify_goal
 
@@ -176,3 +187,93 @@ def test_the_outcome_ends_with_the_run_warnings() -> None:
     assert format_outcome(run).splitlines()[-1] == (
         "Warning: the start page already meets every page criterion of the goal check"
     )
+
+
+def test_the_outcome_lists_hand_offs_to_a_person() -> None:
+    login = "a login form (visible password field) is shown; a human must sign in"
+    run = AgentRun(
+        goal="Find it",
+        status="needs_human",
+        reason=f"{login}; the person ended the run",
+        final_url=URL,
+        duration_ms=1,
+        handoffs=(
+            HumanHandoff(
+                after_step=0,
+                reason=login,
+                url=URL,
+                outcome="resumed",
+                resumed_url=f"{URL}home",
+                waited_ms=5,
+            ),
+            HumanHandoff(
+                after_step=2,
+                reason=login,
+                url=URL,
+                outcome="still_blocked",
+                resumed_url=URL,
+                waited_ms=5,
+            ),
+            HumanHandoff(after_step=2, reason=login, url=URL, outcome="stopped", waited_ms=5),
+        ),
+    )
+    lines = format_outcome(run).splitlines()
+    assert f"Handed to a person at the start ({URL}): done, continued on {URL}home" in lines
+    assert (
+        f"Handed to a person after step 2 ({URL}): done, but the page still needed a person"
+        in lines
+    )
+    assert f"Handed to a person after step 2 ({URL}): the person ended the run" in lines
+
+
+class Tty(io.StringIO):
+    """Test double: an input stream that says it is a terminal."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+def test_only_a_visible_window_and_a_terminal_get_a_person() -> None:
+    assert isinstance(human_helper(headed=True, stdin=Tty()), TerminalHelper)
+    assert human_helper(headed=False, stdin=Tty()) is None
+    assert human_helper(headed=True, stdin=io.StringIO()) is None
+
+
+@pytest.mark.parametrize(
+    ("typed", "continues"),
+    [
+        ("\n", True),
+        ("ok\n", True),
+        ("stop\n", False),
+        (" STOP \n", False),
+        ("q\n", False),
+        ("", False),
+    ],
+)
+def test_the_terminal_helper_reads_the_answer(typed: str, continues: bool) -> None:
+    out = io.StringIO()
+    helper = TerminalHelper(stdin=io.StringIO(typed), stdout=out)
+
+    assert asyncio.run(helper("a CAPTCHA is shown on x; a human must handle it", URL)) is continues
+    assert out.getvalue().startswith(
+        "\nNeeds you: a CAPTCHA is shown on x; a human must handle it."
+    )
+    assert "the agent does not type into it" in out.getvalue()
+
+
+def test_a_cancelled_question_does_not_wait_for_the_input_thread() -> None:
+    class Blocking(io.StringIO):
+        def readline(self, size: int | None = -1, /) -> str:
+            time.sleep(30)
+            return "\n"
+
+    helper = TerminalHelper(stdin=Blocking(), stdout=io.StringIO())
+
+    async def scenario() -> None:
+        async with asyncio.timeout(0.2):
+            await helper("reason", URL)
+
+    begin = time.perf_counter()
+    with pytest.raises(TimeoutError):
+        asyncio.run(scenario())
+    assert time.perf_counter() - begin < 5, "the run ends without joining the input thread"

@@ -17,16 +17,17 @@ import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Final
+from typing import Final, TextIO
 from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from browser_agent.agent.loop import AgentRun, BrowserAgent
+from browser_agent.agent.loop import AgentRun, BrowserAgent, HumanHandoff, HumanHelper
 from browser_agent.browser.session import BrowserSession
 from browser_agent.config import BrowserSettings, LLMSettings
 from browser_agent.console import (
     SERVER_HINT,
+    TerminalHelper,
     describe_plan,
     describe_settings_error,
     tolerate_unencodable_output,
@@ -133,7 +134,12 @@ def _parser() -> argparse.ArgumentParser:
         metavar="TEXT",
         help="text the model's answer must contain, ignoring case and spacing (repeatable)",
     )
-    run.add_argument("--headed", action="store_true", help="show the browser window")
+    run.add_argument(
+        "--headed",
+        action="store_true",
+        help="show the browser window; at a CAPTCHA or a sign-in, ask the person at this "
+        "terminal to deal with it there and continue the run",
+    )
     run.add_argument("-v", "--verbose", action="store_true", help="log every step to stderr")
     return parser
 
@@ -171,10 +177,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _refuse(f"cannot use --trace-dir: {error}")
     if args.headed:
         settings = settings.model_copy(update={"headless": False})
+    human = human_helper(headed=args.headed, stdin=sys.stdin)
 
     try:
         run = asyncio.run(
-            _check_and_run(args.goal, args.start_url, goal_check(args), model, settings, trace_dir)
+            _check_and_run(
+                args.goal, args.start_url, goal_check(args), model, settings, trace_dir, human
+            )
         )
     except DecisionProviderError as error:
         return _refuse(f"model server not usable: {error}\n{SERVER_HINT}")
@@ -186,6 +195,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(format_outcome(run))
     achieved = run.succeeded if run.verdict is None else run.goal_met
     return EXIT_FINISHED if achieved else EXIT_NOT_FINISHED
+
+
+def human_helper(*, headed: bool, stdin: TextIO) -> HumanHelper | None:
+    """Hand a CAPTCHA or a sign-in to a person only if they can see the window and answer."""
+    return TerminalHelper() if headed and stdin.isatty() else None
 
 
 def _refuse(message: str) -> int:
@@ -200,13 +214,14 @@ async def _check_and_run(
     model: OpenAICompatDecisionModel,
     settings: BrowserSettings,
     trace_dir: Path | None,
+    human: HumanHelper | None = None,
 ) -> AgentRun:
     """Raises :class:`DecisionProviderError` only from the check; the loop records later ones."""
     async with model:
         await model.check_server()
         print(f"Model: {model.name} at {model.base_url}", flush=True)
         async with BrowserSession(settings) as session:
-            agent = BrowserAgent(session, model, trace_dir=trace_dir)
+            agent = BrowserAgent(session, model, trace_dir=trace_dir, human=human)
             return await agent.run(goal, start_url=url, check=check)
 
 
@@ -219,6 +234,16 @@ def describe_step(step: StepRecord) -> str:
     else:
         what = step.decision.kind
     return f"{step.index}. {what}" + (f" [failed: {step.error}]" if step.failed else "")
+
+
+def describe_handoff(handoff: HumanHandoff) -> str:
+    when = "at the start" if handoff.after_step == 0 else f"after step {handoff.after_step}"
+    outcome = {
+        "resumed": f"done, continued on {handoff.resumed_url}",
+        "still_blocked": "done, but the page still needed a person",
+        "stopped": "the person ended the run",
+    }[handoff.outcome]
+    return f"Handed to a person {when} ({handoff.url}): {outcome}"
 
 
 def describe_verdict(verdict: GoalVerdict) -> list[str]:
@@ -236,6 +261,7 @@ def format_outcome(run: AgentRun) -> str:
         lines.append(f"Plan:   {describe_plan(run.plan)}")
     lines.append(f"Steps:  {len(run.steps)}")
     lines += [f"  {describe_step(step)}" for step in run.steps]
+    lines += [describe_handoff(handoff) for handoff in run.handoffs]
     if run.answer is not None:
         lines.append(f"Answer: {run.answer}")
     if run.data:

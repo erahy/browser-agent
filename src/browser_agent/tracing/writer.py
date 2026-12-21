@@ -33,7 +33,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from browser_agent.actions.models import FillAction
-from browser_agent.agent.loop import AgentRun, RunStatus
+from browser_agent.agent.loop import AgentRun, HumanHandoff, RunStatus
 from browser_agent.config import BrowserSettings
 from browser_agent.decision.models import ActDecision, StepRecord
 from browser_agent.decision.plan import Plan
@@ -91,6 +91,10 @@ class RunTrace(BaseModel):
     final_screenshot_error: str | None = None
     warnings: tuple[str, ...] = Field(
         default=(), description="The run's warnings; absent from traces written before them."
+    )
+    handoffs: tuple[HumanHandoff, ...] = Field(
+        default=(),
+        description="Times the run waited for a person; absent from traces written before them.",
     )
 
 
@@ -208,6 +212,7 @@ class RunTraceRecorder:
             verdict=run.verdict,
             plan=run.plan,
             warnings=run.warnings,
+            handoffs=run.handoffs,
             final_screenshot=name,
             final_screenshot_error=error,
         )
@@ -215,7 +220,13 @@ class RunTraceRecorder:
         return trace
 
     async def abandon(
-        self, error: BaseException, *, doing: str, plan: Plan | None, duration_ms: int
+        self,
+        error: BaseException,
+        *,
+        doing: str,
+        plan: Plan | None,
+        duration_ms: int,
+        handoffs: tuple[HumanHandoff, ...] = (),
     ) -> None:
         """Write ``run.json`` for a run that ``error`` stopped while it was ``doing`` something.
 
@@ -244,6 +255,7 @@ class RunTraceRecorder:
                     duration_ms=duration_ms,
                     verdict=None,
                     plan=plan,
+                    handoffs=handoffs,
                     final_screenshot=screenshot,
                     final_screenshot_error=screenshot_error,
                 )

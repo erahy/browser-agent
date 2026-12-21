@@ -80,3 +80,28 @@ real headless-Chromium test, a traced run and a unit test that keeps it out of `
 - A sensitive-input refusal can no longer be reached through the loop with a password field, only
   with one-time-code or card fields; the trace-masking test now uses a one-time-code field.
 - The heuristic's misses are listed above; the executor's refusal stays the last line of defence.
+
+## Addendum (2026-12-21): hand-off to a person who can see the window
+
+A stop is the right end for headless runs and for the demo, but with `run --headed` the person who
+started the run is at the window and can sign in or solve the CAPTCHA themselves. `BrowserAgent`
+now takes an optional `HumanHelper` (`async (reason, url) -> bool`). At each point where the loop
+used to stop for a CAPTCHA or a login form (start page, after a step), it asks the helper instead:
+
+- `False` (the person types `stop`, or input ends) ends the run as before, with "; the person
+  ended the run" added to the reason.
+- `True` re-observes the page. If neither signal is left, the same run goes on from that page:
+  the model's next decision sees it, and the step budget and history are unchanged. If a signal
+  is still there, the person is asked again, at most `MAX_HANDOFFS` (3) times per run, so a
+  scripted or confused helper cannot keep the run waiting forever.
+
+Each answer is a `HumanHandoff` in `AgentRun.handoffs` and in `run.json` (a new field with an
+empty default, so older traces still load; `format_version` stays 2, as for `warnings`). It is not
+a `StepRecord`: step indices are the model's budget and its history, and a hand-off is neither.
+The model is not told that a person intervened; it sees the page as it is.
+
+Only page signals are handed over. `ask_human` decisions and a refused sensitive input still end
+the run: the first is the model's own request, and the second means the model tried to type
+something only the person may type. The CLI gives a helper only with `--headed` and a terminal on
+stdin (`human_helper`); input is read on a daemon thread, so Ctrl+C while waiting stops the run at
+once.

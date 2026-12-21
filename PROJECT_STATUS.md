@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-21 (session 19)
+Last updated: 2026-12-21 (session 20)
 
 ## Objective
 
@@ -16,8 +16,8 @@ src/browser_agent/
   config.py         BrowserSettings (BROWSER_AGENT_* env vars, validated)
   errors.py         BrowserAgentError hierarchy (launch, navigation, timeout, screenshot)
   cli.py            python -m browser_agent run "<goal>" --start-url URL [--expect-url REGEX]
-                    [--expect-text TEXT] [--expect-answer TEXT] (console.py: output helpers
-                    shared with the demo)
+                    [--expect-text TEXT] [--expect-answer TEXT] [--headed] (console.py: output
+                    helpers shared with the demo, TerminalHelper for hand-offs)
   demo_server.py    serves demo_site/ on an ephemeral 127.0.0.1 port (background thread)
   browser/          BrowserSession lifecycle, NavigationResult, DialogEvent/PageErrorEvent
   observation/      observe.js (runs in page), PageObservation models (with per-page
@@ -203,6 +203,15 @@ or a key.
   loop logs it, keeps it in `AgentRun.warnings` and the trace (`RunTrace.warnings`, optional, so older
   traces still load), and `run` ends its output with a `Warning:` line. Exit codes are unchanged. 10 new
   test cases; ADR 0013 consequence updated. None of the eight demo scenarios triggers it.
+- 2026-12-21 (session 20): hand-off to a person. `BrowserAgent(..., human=HumanHelper)` asks a person
+  at a CAPTCHA or login form (start page or after a step) instead of stopping; when they say it is
+  done, the page is observed again and the same run goes on if no signal is left, else they are asked
+  again, at most `MAX_HANDOFFS` (3) times per run. Each answer is a `HumanHandoff` (`resumed`,
+  `still_blocked`, `stopped`) in `AgentRun.handoffs`, `RunTrace.handoffs` (optional, older traces
+  load) and the `run` output. `run --headed` with a terminal on stdin uses `TerminalHelper` (Enter
+  continues, `stop` or end of input ends; input on a daemon thread so Ctrl+C is immediate); headless,
+  piped input and the demo stop as before. 17 new test cases (8 with real headless Chromium); ADR 0011
+  addendum. Not tried by hand in a headed window: `run` needs a model server, and none runs here.
 
 ## Remaining tasks
 
@@ -235,6 +244,11 @@ or a key.
 - `AgentRun.steps` keeps the raw text of a `fill` the executor refused as sensitive input; only
   the trace masks it. A killed process, or Ctrl+C during the final screenshot, leaves no `run.json`.
   Traced `duration_ms` includes screenshot time.
+
+- Hand-offs: only page signals (CAPTCHA, visible password field) are handed to a person; `ask_human`
+  and a refused sensitive input still end the run. The model is not told that a person intervened.
+  Waiting for the person has no time limit. The `run --headed` prompt has been tested with scripted
+  input only, never in a real headed session.
 
 - Observation covers the main frame only; iframes are checked only for CAPTCHA markers;
   shadow DOM is not traversed.
@@ -272,6 +286,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-21 (session 20): `pytest` 428 passed (real headless Chromium included), `ruff check`,
+`ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
+meets 8 of 8 goal checks. No live model run.
 
 2026-12-21 (session 19): `pytest` 411 passed (real headless Chromium included), `ruff check`,
 `ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
@@ -400,11 +418,12 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-21 either. Without Docker, take this instead: in
-`run --headed`, when the run stops as `needs_human` at a login wall or CAPTCHA, ask on the terminal
-whether the person has dealt with it in the open window, then observe the page again and continue the
-same run, with the hand-off recorded as a step in the trace. Headless runs and non-terminal stdin keep
-stopping as now. The agent never fills the sign-in or solves the CAPTCHA itself.)
+(Carried over: Docker Desktop was not running on 2026-12-21 either. The `run --headed` hand-off, the
+previous fallback, is done (recorded in `AgentRun.handoffs` rather than as a step; ADR 0011 addendum
+says why). Without Docker, take this instead: mask the text of a `fill` the executor refused as
+sensitive input in `AgentRun.steps` too, not only in the trace, so the `run` output, logs and any
+caller never hold it; reuse `mask_step` from `tracing/writer.py` (move it next to `StepRecord`), and
+cover `AgentRun`, the trace and the `run` output with one refused fill.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and

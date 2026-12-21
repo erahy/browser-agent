@@ -6,7 +6,11 @@ One run:
 2. If the page shows a CAPTCHA or a login form, stop with ``needs_human`` before asking the
    model anything (see :func:`human_handoff_reason`). The check runs on the start page and after
    every step, before the step budget and the failure limit are looked at, so a run that reaches
-   a sign-in ends there whatever the model meant to do next.
+   a sign-in ends there whatever the model meant to do next. With a :class:`HumanHelper` (a person
+   at a visible browser window), the run asks that person instead of stopping; when they say they
+   have dealt with it, the page is observed again and the same run goes on if it is no longer
+   blocked. Every hand-off is kept in :attr:`AgentRun.handoffs`. The agent itself never types into
+   the sign-in or touches the CAPTCHA.
 3. Ask the :class:`DecisionModel` for one decision, given the goal, the history and the page.
 4. ``act``: perform the action through :class:`ActionExecutor`, which re-observes the page and
    reports what changed; the new observation is used for the next decision. ``ask_human`` ends
@@ -41,7 +45,7 @@ its ``run.json`` before the exception goes on to the caller.
 import logging
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -76,6 +80,36 @@ RunStatus = Literal[
     "model_error",
     "browser_error",
 ]
+
+MAX_HANDOFFS: Final = 3
+"""Hand-offs to a person in one run; past it a page that is still blocked ends the run."""
+
+
+class HumanHelper(Protocol):
+    """A person who can deal with a CAPTCHA or a sign-in in the visible browser window."""
+
+    async def __call__(self, reason: str, url: str) -> bool:
+        """Ask the person; True once they say it is dealt with, False if they stop the run."""
+        ...
+
+
+class HumanHandoff(BaseModel):
+    """One time the run waited for a person, and what the page showed afterwards."""
+
+    model_config = ConfigDict(frozen=True)
+
+    after_step: int = Field(ge=0, description="Steps recorded before it; 0 is the start page.")
+    reason: str = Field(description="Why the page needed a person.")
+    url: str = Field(description="The page that needed a person.")
+    outcome: Literal["resumed", "still_blocked", "stopped"] = Field(
+        description="resumed: the page no longer needs a person and the run went on; "
+        "still_blocked: the person said it was done but the page still needs one; "
+        "stopped: the person ended the run."
+    )
+    resumed_url: str | None = Field(
+        default=None, description="The page observed after the person was done, if they were."
+    )
+    waited_ms: int = Field(ge=0, description="How long the run waited for the person.")
 
 
 def human_handoff_reason(observation: PageObservation) -> str | None:
@@ -125,6 +159,9 @@ class AgentRun(BaseModel):
         description="Things that weaken the result without changing it, e.g. a goal check whose "
         "page criteria already held on the start page.",
     )
+    handoffs: tuple[HumanHandoff, ...] = Field(
+        default=(), description="Times the run waited for a person, in order."
+    )
 
     @property
     def succeeded(self) -> bool:
@@ -148,7 +185,9 @@ class BrowserAgent:
     Limits come from the session's settings (``max_steps``, ``max_consecutive_failures``,
     ``max_goal_retries``).
     With ``trace_dir``, each run is traced into its own folder under it (see
-    :mod:`browser_agent.tracing`) and :attr:`AgentRun.trace_dir` says where.
+    :mod:`browser_agent.tracing`) and :attr:`AgentRun.trace_dir` says where. With ``human``, a
+    CAPTCHA or a sign-in is handed to that person instead of ending the run; give one only when
+    the browser window is visible to them.
     """
 
     def __init__(
@@ -158,9 +197,11 @@ class BrowserAgent:
         *,
         executor: ActionExecutor | None = None,
         trace_dir: Path | None = None,
+        human: HumanHelper | None = None,
     ) -> None:
         self._session = session
         self._model = model
+        self._human = human
         self._executor = ActionExecutor(session) if executor is None else executor
         self._tracer: TraceWriter | None = None
         if trace_dir is not None:
@@ -190,7 +231,11 @@ class BrowserAgent:
             run = await state.execute(start_url)
         except BaseException as error:
             await recorder.abandon(
-                error, doing=state.doing, plan=state.plan, duration_ms=state.elapsed_ms()
+                error,
+                doing=state.doing,
+                plan=state.plan,
+                handoffs=tuple(state.handoffs),
+                duration_ms=state.elapsed_ms(),
             )
             raise
         await recorder.finish(run)
@@ -220,6 +265,7 @@ class _Run:
         self.failures_in_a_row = 0
         self.last_rejected: StepRecord | None = None
         self.warnings: list[str] = []
+        self.handoffs: list[HumanHandoff] = []
         self.started = time.perf_counter()
         self.doing = "opening the start page"
         """What the run is busy with, for the trace of a run that never gets to its end."""
@@ -238,7 +284,10 @@ class _Run:
 
         handoff = human_handoff_reason(observation)
         if handoff is not None:
-            return self.finish("needs_human", handoff, url=observation.url)
+            cleared = await self.hand_off(handoff, observation)
+            if isinstance(cleared, AgentRun):
+                return cleared
+            observation = cleared
         if self.check is not None:
             warning = start_page_warning(self.check, observation)
             if warning is not None:
@@ -304,7 +353,10 @@ class _Run:
             # even when that step also used up the budget or the failure limit.
             handoff = human_handoff_reason(observation)
             if handoff is not None:
-                return self.finish("needs_human", handoff, url=observation.url)
+                cleared = await self.hand_off(handoff, observation)
+                if isinstance(cleared, AgentRun):
+                    return cleared
+                observation = cleared
             if self.failures_in_a_row >= self.max_failures:
                 return self.finish(
                     "too_many_failures",
@@ -317,6 +369,66 @@ class _Run:
             f"no answer within {self.max_steps} steps",
             url=observation.url,
         )
+
+    async def hand_off(
+        self, reason: str, observation: PageObservation
+    ) -> PageObservation | AgentRun:
+        """Let the person deal with a blocked page; the page afterwards, or the ended run.
+
+        Without a helper the run ends with ``needs_human`` as before. The person is asked again
+        while the page stays blocked, up to :data:`MAX_HANDOFFS` times per run.
+        """
+        human = self.agent._human
+        while True:
+            if human is None:
+                return self.finish("needs_human", reason, url=observation.url)
+            if len(self.handoffs) >= MAX_HANDOFFS:
+                return self.finish(
+                    "needs_human",
+                    f"{reason} (still blocked after {MAX_HANDOFFS} hand-offs to a person)",
+                    url=observation.url,
+                )
+            self.doing = "waiting for a person"
+            logger.info("handing over to a person: %s", reason)
+            asked = time.perf_counter()
+            done = await human(reason, observation.url)
+            waited_ms = round((time.perf_counter() - asked) * 1000)
+            if not done:
+                self.handoffs.append(
+                    HumanHandoff(
+                        after_step=len(self.steps),
+                        reason=reason,
+                        url=observation.url,
+                        outcome="stopped",
+                        waited_ms=waited_ms,
+                    )
+                )
+                return self.finish(
+                    "needs_human", f"{reason}; the person ended the run", url=observation.url
+                )
+            try:
+                after = await observe_page(self.agent._session.page)
+            except BrowserAgentError as error:
+                return self.finish(
+                    "browser_error",
+                    f"the page could not be observed after the hand-off: {error}",
+                    url=observation.url,
+                )
+            still = human_handoff_reason(after)
+            self.handoffs.append(
+                HumanHandoff(
+                    after_step=len(self.steps),
+                    reason=reason,
+                    url=observation.url,
+                    outcome="resumed" if still is None else "still_blocked",
+                    resumed_url=after.url,
+                    waited_ms=waited_ms,
+                )
+            )
+            if still is None:
+                logger.info("the person is done; continuing on %s", after.url)
+                return after
+            reason, observation = still, after
 
     async def claim(
         self, index: int, decision: FinishDecision, observation: PageObservation
@@ -458,4 +570,5 @@ class _Run:
             duration_ms=self.elapsed_ms(),
             verdict=verdict,
             warnings=tuple(self.warnings),
+            handoffs=tuple(self.handoffs),
         )

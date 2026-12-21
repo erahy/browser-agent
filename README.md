@@ -117,6 +117,13 @@ appears after a delay. Recovery strategies beyond "tell the model what failed" a
   fields in iframes or shadow roots and HTTP authentication dialogs (false negatives; there the
   model's `ask_human` and the executor's refusal of password-like fields remain). See
   [docs/adr/0011-login-wall-stop.md](docs/adr/0011-login-wall-stop.md).
+- **Hand-off to a person**: `BrowserAgent(..., human=helper)` asks a person instead of stopping
+  at a CAPTCHA or a login form. When they say they have dealt with it in the window, the page is
+  observed again; if it no longer needs a person the same run goes on, otherwise they are asked
+  again, up to `MAX_HANDOFFS` (3) times per run. Each hand-off (when, why, the page afterwards,
+  how long it took) is in `AgentRun.handoffs` and `run.json`. The agent still never types into
+  the sign-in or touches the CAPTCHA. `run --headed` at a terminal uses this; headless runs,
+  the demo and piped input stop with `needs_human` as before.
 - **Goal verification** (`browser_agent.evaluation`): a `GoalCheck` lists facts that must hold
   when the goal is met: a regex for the final URL, texts the final page must show, texts the
   answer must mention, and exact values in `finish.data`. `run(..., check=...)` checks the
@@ -435,7 +442,9 @@ server. If your server rejects `response_format` with `json_schema`, try
 command makes the same server check, works on the goal in headless Chromium (`--headed` shows the
 window, `-v` logs every step to stderr) and prints the status, the steps, the plan and the answer.
 A trace is written only with `--trace-dir`. The run stops with `needs_human` at a CAPTCHA or a
-login form.
+login form. With `--headed` at a terminal it asks you instead: sign in or solve the CAPTCHA in the
+window yourself, press Enter, and the run continues from that page (type `stop` to end it). The
+agent never fills the sign-in for you.
 
 | Exit code | Meaning |
 |---|---|
