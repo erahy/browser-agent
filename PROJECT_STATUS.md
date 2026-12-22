@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-21 (session 20)
+Last updated: 2026-12-22 (session 21)
 
 ## Objective
 
@@ -212,6 +212,14 @@ or a key.
   continues, `stop` or end of input ends; input on a daemon thread so Ctrl+C is immediate); headless,
   piped input and the demo stop as before. 17 new test cases (8 with real headless Chromium); ADR 0011
   addendum. Not tried by hand in a headed window: `run` needs a model server, and none runs here.
+- 2026-12-22 (session 21): refused sensitive text masked in the run itself. `mask_step` (and `MASK`)
+  moved from `tracing/writer.py` to `decision/models.py`, next to `StepRecord`, and the loop applies it
+  in `record()` before it keeps a step, so `AgentRun.steps`, the trace and any caller see `********`
+  for a fill into a masked or refused-as-sensitive field. The trace writer still applies it (masking
+  twice changes nothing); `browser_agent.tracing` still exports both names. 1 new test case (the
+  `run` command against a local page with a one-time-code field: the code is in neither stdout,
+  stderr with `-v`, nor `run.json`), 1 extended (`AgentRun` and its JSON). ADR 0005, section 5
+  amended.
 
 ## Remaining tasks
 
@@ -241,8 +249,9 @@ or a key.
   feedback is unverified. The demo prints a stderr warning for the rejected step (the loop's
   failed-step log).
 
-- `AgentRun.steps` keeps the raw text of a `fill` the executor refused as sensitive input; only
-  the trace masks it. A killed process, or Ctrl+C during the final screenshot, leaves no `run.json`.
+- The text of a refused sensitive `fill` is masked in `AgentRun.steps` and the trace, but the model's
+  own reply held it and went through the provider; a server or proxy that logs requests keeps it. A
+  killed process, or Ctrl+C during the final screenshot, leaves no `run.json`.
   Traced `duration_ms` includes screenshot time.
 
 - Hand-offs: only page signals (CAPTCHA, visible password field) are handed to a person; `ask_human`
@@ -286,6 +295,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-22 (session 21): `pytest` 429 passed (real headless Chromium included), `ruff check`,
+`ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
+meets 8 of 8 goal checks. No live model run.
 
 2026-12-21 (session 20): `pytest` 428 passed (real headless Chromium included), `ruff check`,
 `ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
@@ -418,12 +431,13 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-21 either. The `run --headed` hand-off, the
-previous fallback, is done (recorded in `AgentRun.handoffs` rather than as a step; ADR 0011 addendum
-says why). Without Docker, take this instead: mask the text of a `fill` the executor refused as
-sensitive input in `AgentRun.steps` too, not only in the trace, so the `run` output, logs and any
-caller never hold it; reuse `mask_step` from `tracing/writer.py` (move it next to `StepRecord`), and
-cover `AgentRun`, the trace and the `run` output with one refused fill.)
+(Carried over: Docker Desktop was not running on 2026-12-22 either. Refused sensitive text, the
+previous fallback, is now masked in `AgentRun.steps` too. Without Docker, take this instead: tell the
+model about a hand-off. After a `resumed` `HumanHandoff`, the next `DecisionContext` carries it and
+the prompt says, once, that a person handled the sign-in or CAPTCHA on that page and the run
+continues from the current page, so the model does not try to sign in again or claim it did. Cover
+the prompt line, that it appears only in the first decision after the hand-off, and a real headless
+run with a scripted helper; ADR 0011 addendum.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and
