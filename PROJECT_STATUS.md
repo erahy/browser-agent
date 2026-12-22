@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-22 (session 21)
+Last updated: 2026-12-22 (session 22)
 
 ## Objective
 
@@ -221,6 +221,13 @@ or a key.
   stderr with `-v`, nor `run.json`), 1 extended (`AgentRun` and its JSON). ADR 0005, section 5
   amended.
 
+- 2026-12-22 (session 22): the model is told about a hand-off. `DecisionContext.handoffs` carries them
+  and the prompt puts one line per completed hand-off between the steps where it happened: a person took
+  over, continue from the current page, do not repeat that part or claim it. The earlier plan was to show
+  it once; it stays in later prompts instead, because each decision is a new request without memory.
+  `HumanHandoff` moved to `decision/models.py` (still exported by `browser_agent.agent`). 4 new test
+  cases and one real headless hand-off test extended; ADR 0011 addendum.
+
 ## Remaining tasks
 
 - A live run of the scenarios with a real model (Ollama not installed here, no API key).
@@ -255,7 +262,8 @@ or a key.
   Traced `duration_ms` includes screenshot time.
 
 - Hand-offs: only page signals (CAPTCHA, visible password field) are handed to a person; `ask_human`
-  and a refused sensitive input still end the run. The model is not told that a person intervened.
+  and a refused sensitive input still end the run. Whether a real model follows the line that says a person took over is
+  unmeasured.
   Waiting for the person has no time limit. The `run --headed` prompt has been tested with scripted
   input only, never in a real headed session.
 
@@ -295,6 +303,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-22 (session 22): `pytest` 433 passed (real headless Chromium included, run as four parallel
+parts), `ruff check`, `ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m
+browser_agent.demo` meets 8 of 8 goal checks. No live model run.
 
 2026-12-22 (session 21): `pytest` 429 passed (real headless Chromium included), `ruff check`,
 `ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m browser_agent.demo`
@@ -431,13 +443,13 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-22 either. Refused sensitive text, the
-previous fallback, is now masked in `AgentRun.steps` too. Without Docker, take this instead: tell the
-model about a hand-off. After a `resumed` `HumanHandoff`, the next `DecisionContext` carries it and
-the prompt says, once, that a person handled the sign-in or CAPTCHA on that page and the run
-continues from the current page, so the model does not try to sign in again or claim it did. Cover
-the prompt line, that it appears only in the first decision after the hand-off, and a real headless
-run with a scripted helper; ADR 0011 addendum.)
+(Carried over: Docker Desktop was not running on 2026-12-22 either. Telling the model about a hand-off,
+the previous fallback, is done. Without Docker, take this instead: a trace viewer. `python -m
+browser_agent trace <run folder>` writes one self-contained `report.html` next to `run.json`: goal,
+status, plan, each step with its decision, result, changes and screenshot, hand-offs, warnings and the
+goal verdict. All page and model text is escaped, since it comes from untrusted pages; no script and
+no network access in the file. Cover escaping, a crashed run's trace and an older trace without the
+optional fields; new ADR.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and

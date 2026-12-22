@@ -58,6 +58,7 @@ from browser_agent.decision.models import (
     Decision,
     DecisionContext,
     FinishDecision,
+    HumanHandoff,
     InvalidDecisionError,
     StepRecord,
     mask_step,
@@ -92,25 +93,6 @@ class HumanHelper(Protocol):
     async def __call__(self, reason: str, url: str) -> bool:
         """Ask the person; True once they say it is dealt with, False if they stop the run."""
         ...
-
-
-class HumanHandoff(BaseModel):
-    """One time the run waited for a person, and what the page showed afterwards."""
-
-    model_config = ConfigDict(frozen=True)
-
-    after_step: int = Field(ge=0, description="Steps recorded before it; 0 is the start page.")
-    reason: str = Field(description="Why the page needed a person.")
-    url: str = Field(description="The page that needed a person.")
-    outcome: Literal["resumed", "still_blocked", "stopped"] = Field(
-        description="resumed: the page no longer needs a person and the run went on; "
-        "still_blocked: the person said it was done but the page still needs one; "
-        "stopped: the person ended the run."
-    )
-    resumed_url: str | None = Field(
-        default=None, description="The page observed after the person was done, if they were."
-    )
-    waited_ms: int = Field(ge=0, description="How long the run waited for the person.")
 
 
 def human_handoff_reason(observation: PageObservation) -> str | None:
@@ -300,6 +282,7 @@ class _Run:
                 goal=self.goal,
                 observation=observation,
                 history=tuple(self.steps),
+                handoffs=tuple(self.handoffs),
                 plan=self.plan,
                 step=index,
                 max_steps=self.max_steps,

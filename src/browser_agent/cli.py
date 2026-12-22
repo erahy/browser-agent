@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from browser_agent.agent.loop import AgentRun, BrowserAgent, HumanHandoff, HumanHelper
+from browser_agent.agent.loop import AgentRun, BrowserAgent, HumanHelper
 from browser_agent.browser.session import BrowserSession
 from browser_agent.config import BrowserSettings, LLMSettings
 from browser_agent.console import (
@@ -32,7 +32,7 @@ from browser_agent.console import (
     describe_settings_error,
     tolerate_unencodable_output,
 )
-from browser_agent.decision.models import ActDecision, StepRecord
+from browser_agent.decision.models import ActDecision, HumanHandoff, StepRecord
 from browser_agent.decision.openai_compat import OpenAICompatDecisionModel
 from browser_agent.errors import BrowserLaunchError, DecisionProviderError
 from browser_agent.evaluation import GoalCheck, GoalVerdict

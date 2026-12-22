@@ -7,6 +7,8 @@ A plan the model sent earlier is shown back to it, with the step it said it is o
 
 When the goal check rejected a ``finish`` claim, the context gets a section saying so, with the
 feedback of each unmet criterion: what went wrong, never the expected value.
+
+When a person dealt with a sign-in or a CAPTCHA, the steps say so at the point where it happened.
 """
 
 import json
@@ -15,6 +17,7 @@ from browser_agent.decision.models import (
     ActDecision,
     DecisionContext,
     FinishDecision,
+    HumanHandoff,
     StepRecord,
 )
 from browser_agent.decision.plan import Plan
@@ -116,6 +119,27 @@ def render_step(step: StepRecord) -> str:
     return "\n".join(lines)
 
 
+def render_handoff(handoff: HumanHandoff) -> str:
+    """Tells the model that a person took over, so it neither repeats that part nor claims it."""
+    return (
+        f"(A person took over here: {handoff.reason}. The page no longer needs them and the run "
+        "went on. Continue from the current page; do not try to do that part again or say that "
+        "you did it.)"
+    )
+
+
+def render_history(context: DecisionContext, *, history_steps: int) -> list[str]:
+    """The latest steps, with every completed hand-off (also of omitted steps) in its place."""
+    omitted = max(0, len(context.history) - max(0, history_steps))
+    resumed = [handoff for handoff in context.handoffs if handoff.outcome == "resumed"]
+    lines = [f"({omitted} earlier step(s) omitted)"] if omitted else []
+    lines += [render_handoff(handoff) for handoff in resumed if handoff.after_step <= omitted]
+    for position, step in enumerate(context.history[omitted:], start=omitted + 1):
+        lines.append(render_step(step))
+        lines += [render_handoff(h) for h in resumed if h.after_step == position]
+    return lines or ["(none)"]
+
+
 def render_rejection(step: StepRecord) -> str:
     """Why the goal check rejected the finish claim of ``step``, without the expected values."""
     lines = [f"Your finish claim at step {step.index} was rejected: the goal is not met yet."]
@@ -142,11 +166,6 @@ def render_plan(plan: Plan, *, last_step_failed: bool = False) -> str:
 
 def render_context(context: DecisionContext, *, history_steps: int = DEFAULT_HISTORY_STEPS) -> str:
     """The user message for one decision: goal, plan, recent steps, a rejected claim, the page."""
-    recent = context.history[-history_steps:] if history_steps > 0 else ()
-    omitted = len(context.history) - len(recent)
-    history = [render_step(step) for step in recent]
-    if omitted:
-        history.insert(0, f"({omitted} earlier step(s) omitted)")
     rejected = context.rejected_finish
     plan: list[str] = []
     if context.plan is not None:
@@ -159,7 +178,7 @@ def render_context(context: DecisionContext, *, history_steps: int = DEFAULT_HIS
             *plan,
             "",
             "Steps so far:",
-            *(history or ["(none)"]),
+            *render_history(context, history_steps=history_steps),
             *([] if rejected is None else ["", render_rejection(rejected)]),
             "",
             "Current page:",

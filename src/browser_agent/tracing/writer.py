@@ -34,9 +34,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from browser_agent.agent.loop import AgentRun, HumanHandoff, RunStatus
+from browser_agent.agent.loop import AgentRun, RunStatus
 from browser_agent.config import BrowserSettings
-from browser_agent.decision.models import StepRecord, mask_step
+from browser_agent.decision.models import HumanHandoff, StepRecord, mask_step
 from browser_agent.decision.plan import Plan
 from browser_agent.evaluation.goal import GoalVerdict
 from browser_agent.observation.models import PageObservation

@@ -17,6 +17,7 @@ from browser_agent.decision import (
     AskHumanDecision,
     DecisionContext,
     FinishDecision,
+    HumanHandoff,
     InvalidDecisionError,
     ScriptedDecisionModel,
     ScriptExhaustedError,
@@ -204,6 +205,19 @@ class TestElementId:
             element_id(elements)
 
 
+def handoff(*, after_step: int, outcome: str = "resumed") -> HumanHandoff:
+    return HumanHandoff.model_validate(
+        {
+            "after_step": after_step,
+            "reason": "a login form is shown",
+            "url": URL,
+            "outcome": outcome,
+            "resumed_url": f"{URL}?code=secret",
+            "waited_ms": 5,
+        }
+    )
+
+
 class TestRendering:
     def test_element_line_shows_what_a_model_needs(self) -> None:
         line = render_element(
@@ -286,6 +300,32 @@ class TestRendering:
         assert "   - nothing visible changed" in text
         assert "   - URL changed from a to b" in text
         assert f"Current page:\nURL: {URL}\nTitle: Search" in text
+
+    def test_a_hand_off_is_shown_where_it_happened_in_every_later_prompt(self) -> None:
+        history = tuple(StepRecord(index=i, error=f"error {i}", url=URL) for i in range(1, 4))
+        after_first = (handoff(after_step=1),)
+
+        lines = render_context(context(history=history, handoffs=after_first, step=4)).splitlines()
+        (shown,) = [n for n, line in enumerate(lines) if "A person took over here" in line]
+        assert lines.index("1. invalid answer") < shown < lines.index("2. invalid answer")
+        assert "a login form is shown" in lines[shown]
+        assert "do not try to do that part again or say that you did it" in lines[shown]
+        assert "code=secret" not in lines[shown]
+
+        windowed = render_context(
+            context(history=history, handoffs=after_first, step=4), history_steps=1
+        )
+        assert "(2 earlier step(s) omitted)\n(A person took over here" in windowed
+
+    def test_a_hand_off_on_the_start_page_comes_before_any_step(self) -> None:
+        text = render_context(context(handoffs=(handoff(after_step=0),)))
+        assert "Steps so far:\n(A person took over here" in text
+        assert "(none)" not in text.split("Current page:")[0]
+
+    @pytest.mark.parametrize("outcome", ["still_blocked", "stopped"])
+    def test_only_completed_hand_offs_are_shown(self, outcome: str) -> None:
+        text = render_context(context(handoffs=(handoff(after_step=0, outcome=outcome),)))
+        assert "A person took over" not in text
 
     def test_wait_steps_show_what_was_waited_for_and_how_it_ended(self) -> None:
         wait = ActDecision(

@@ -98,10 +98,29 @@ used to stop for a CAPTCHA or a login form (start page, after a step), it asks t
 Each answer is a `HumanHandoff` in `AgentRun.handoffs` and in `run.json` (a new field with an
 empty default, so older traces still load; `format_version` stays 2, as for `warnings`). It is not
 a `StepRecord`: step indices are the model's budget and its history, and a hand-off is neither.
-The model is not told that a person intervened; it sees the page as it is.
+The model is not told that a person intervened; it sees the page as it is (changed by the addendum of
+2026-12-22 below).
 
 Only page signals are handed over. `ask_human` decisions and a refused sensitive input still end
 the run: the first is the model's own request, and the second means the model tried to type
 something only the person may type. The CLI gives a helper only with `--headed` and a terminal on
 stdin (`human_helper`); input is read on a daemon thread, so Ctrl+C while waiting stops the run at
 once.
+
+## Addendum (2026-12-22): the model is told about a hand-off
+
+After a hand-off the model saw a page it had not asked for: its last step opened a sign-in, and the next
+observation was the signed-in home page. Nothing explained the jump, which invites it to open the
+sign-in again or to report that it signed in.
+
+- `DecisionContext.handoffs` carries the hand-offs of the run so far, and the prompt puts one line for
+  each `resumed` one between the steps where it happened. `still_blocked` answers are left out: the
+  person was asked again before the model was, and `stopped` ends the run.
+- The line stays in every later prompt, and is kept when its step is older than the history window. Each
+  decision is a new request without memory, so a line shown once would be forgotten one step later. At
+  most `MAX_HANDOFFS` lines can appear.
+- The line does not claim that the person signed in, only that the page no longer needs them. It does
+  not repeat the address the run resumed on, which after a sign-in can hold a one-time code; that
+  address is in the prompt only while it is the current page.
+- `HumanHandoff` moved to `browser_agent.decision.models`, next to `StepRecord`;
+  `browser_agent.agent` still exports it. Whether a real model follows the line is unmeasured.

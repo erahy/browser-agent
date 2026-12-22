@@ -165,6 +165,25 @@ def mask_step(step: StepRecord, observed: PageObservation) -> StepRecord:
     return step.model_copy(update=update)
 
 
+class HumanHandoff(BaseModel):
+    """One time the run waited for a person, and what the page showed afterwards."""
+
+    model_config = ConfigDict(frozen=True)
+
+    after_step: int = Field(ge=0, description="Steps recorded before it; 0 is the start page.")
+    reason: str = Field(description="Why the page needed a person.")
+    url: str = Field(description="The page that needed a person.")
+    outcome: Literal["resumed", "still_blocked", "stopped"] = Field(
+        description="resumed: the page no longer needs a person and the run went on; "
+        "still_blocked: the person said it was done but the page still needs one; "
+        "stopped: the person ended the run."
+    )
+    resumed_url: str | None = Field(
+        default=None, description="The page observed after the person was done, if they were."
+    )
+    waited_ms: int = Field(ge=0, description="How long the run waited for the person.")
+
+
 class DecisionContext(BaseModel):
     """Everything a decision model gets to choose the next step."""
 
@@ -173,6 +192,9 @@ class DecisionContext(BaseModel):
     goal: str
     observation: PageObservation
     history: tuple[StepRecord, ...] = ()
+    handoffs: tuple[HumanHandoff, ...] = Field(
+        default=(), description="Times a person dealt with a page during the run so far."
+    )
     plan: Plan | None = Field(default=None, description="The plan the model last sent, if any.")
     step: int = Field(ge=1, description="Number of the step being decided.")
     max_steps: int = Field(ge=1)

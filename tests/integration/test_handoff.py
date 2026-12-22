@@ -21,6 +21,7 @@ from browser_agent.decision import (
     ScriptedDecisionModel,
     ScriptedStep,
     element_id,
+    render_context,
 )
 from browser_agent.demo_server import DemoServer
 from browser_agent.tracing import RUN_FILE, RunTrace
@@ -111,6 +112,9 @@ async def test_a_sign_in_reached_by_an_action_is_handed_over_after_that_step(
     assert len(run.steps) == 2
     assert [(h.after_step, h.outcome) for h in run.handoffs] == [(1, "resumed")]
     assert model.calls[1].observation.url == demo_server.url("index.html")
+    before, after = (render_context(call) for call in model.calls)
+    assert "A person took over" not in before
+    assert after.index('"kind": "click"') < after.index("A person took over here: a login form")
 
 
 async def test_a_captcha_is_handed_over_like_a_sign_in(
