@@ -1,6 +1,7 @@
 from browser_agent.decision.base import DecisionModel
 from browser_agent.decision.models import (
     DECISION_ADAPTER,
+    MASK,
     ActDecision,
     AskHumanDecision,
     Decision,
@@ -9,6 +10,7 @@ from browser_agent.decision.models import (
     InvalidDecisionError,
     StepRecord,
     decision_json_schema,
+    mask_step,
     parse_decision,
 )
 from browser_agent.decision.openai_compat import OpenAICompatDecisionModel, strip_code_fence
@@ -30,6 +32,7 @@ from browser_agent.decision.scripted import (
 
 __all__ = [
     "DECISION_ADAPTER",
+    "MASK",
     "SYSTEM_PROMPT",
     "ActDecision",
     "AskHumanDecision",
@@ -46,6 +49,7 @@ __all__ = [
     "StepRecord",
     "decision_json_schema",
     "element_id",
+    "mask_step",
     "parse_decision",
     "render_context",
     "render_element",

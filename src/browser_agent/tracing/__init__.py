@@ -1,13 +1,12 @@
+from browser_agent.decision.models import MASK, mask_step
 from browser_agent.tracing.writer import (
     FINAL_SCREENSHOT,
-    MASK,
     RUN_FILE,
     RunTrace,
     RunTraceRecorder,
     Screenshotter,
     TracedStep,
     TraceWriter,
-    mask_step,
     slugify,
 )
 

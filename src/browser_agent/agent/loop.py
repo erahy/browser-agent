@@ -60,6 +60,7 @@ from browser_agent.decision.models import (
     FinishDecision,
     InvalidDecisionError,
     StepRecord,
+    mask_step,
 )
 from browser_agent.decision.plan import Plan, update_plan
 from browser_agent.errors import BrowserAgentError, DecisionProviderError
@@ -519,7 +520,12 @@ class _Run:
         return outcome.observation
 
     async def record(self, step: StepRecord, observed: PageObservation) -> None:
-        """Keep ``step``; ``observed`` is the page the decision was made on."""
+        """Keep ``step``; ``observed`` is the page the decision was made on.
+
+        The text of a fill into a masked or refused-as-sensitive field is masked first, so the run,
+        its trace and the next decision's history never hold it.
+        """
+        step = mask_step(step, observed)
         self.steps.append(step)
         self.failures_in_a_row = self.failures_in_a_row + 1 if step.failed else 0
         decision: Decision | None = step.decision

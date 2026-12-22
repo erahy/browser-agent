@@ -18,7 +18,9 @@ A run that raises instead of ending is written too, as ``crashed`` (an unexpecte
 statuses exist only here: there is no :class:`AgentRun` for such a run.
 
 Values the page masks stay masked: the text of a ``fill`` aimed at a masked field (password,
-one-time code, card data), or refused as sensitive input, is replaced with :data:`MASK`.
+one-time code, card data), or refused as sensitive input, is replaced with :data:`MASK`. The agent
+loop already does this before it keeps a step; :meth:`RunTraceRecorder.record_step` does it again
+for callers that record steps of their own.
 """
 
 import asyncio
@@ -32,17 +34,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from browser_agent.actions.models import FillAction
 from browser_agent.agent.loop import AgentRun, HumanHandoff, RunStatus
 from browser_agent.config import BrowserSettings
-from browser_agent.decision.models import ActDecision, StepRecord
+from browser_agent.decision.models import StepRecord, mask_step
 from browser_agent.decision.plan import Plan
 from browser_agent.evaluation.goal import GoalVerdict
 from browser_agent.observation.models import PageObservation
 
 logger = logging.getLogger(__name__)
 
-MASK = "********"
 RUN_FILE = "run.json"
 FINAL_SCREENSHOT = "final.png"
 SLUG_MAX_CHARS = 40
@@ -106,26 +106,6 @@ def slugify(text: str, *, max_chars: int = SLUG_MAX_CHARS) -> str:
         cut = slug[: max_chars + 1]
         slug = cut.rsplit("-", 1)[0] if "-" in cut else slug[:max_chars]
     return slug.strip("-") or "run"
-
-
-def mask_step(step: StepRecord, observed: PageObservation) -> StepRecord:
-    """``step`` with the text of a fill into a masked or refused-as-sensitive field masked."""
-    decision = step.decision
-    if not isinstance(decision, ActDecision) or not isinstance(decision.action, FillAction):
-        return step
-    target = observed.element(decision.action.agent_id)
-    refused = (
-        step.result is not None
-        and step.result.error is not None
-        and step.result.error.kind == "sensitive_input_blocked"
-    )
-    if not refused and (target is None or not target.value_masked):
-        return step
-    action = decision.action.model_copy(update={"text": MASK})
-    update: dict[str, object] = {"decision": decision.model_copy(update={"action": action})}
-    if step.result is not None:
-        update["result"] = step.result.model_copy(update={"action": action})
-    return step.model_copy(update=update)
 
 
 class TraceWriter:

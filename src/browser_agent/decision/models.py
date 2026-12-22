@@ -10,13 +10,16 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 
-from browser_agent.actions.models import Action, ActionResult
+from browser_agent.actions.models import Action, ActionResult, FillAction
 from browser_agent.decision.plan import Plan, PlanSteps
 from browser_agent.errors import BrowserAgentError
 from browser_agent.evaluation.goal import GoalVerdict
 from browser_agent.observation.models import PageObservation
 
 Reason = Annotated[str, Field(min_length=1, max_length=1_000)]
+
+MASK = "********"
+"""Replaces the text of a fill that must not be kept (see :func:`mask_step`)."""
 
 
 class _Decision(BaseModel):
@@ -133,6 +136,33 @@ class StepRecord(BaseModel):
     def rejected_finish(self) -> bool:
         """A finish claim that failed the goal check and was sent back to the model."""
         return isinstance(self.decision, FinishDecision) and self.failed
+
+
+def mask_step(step: StepRecord, observed: PageObservation) -> StepRecord:
+    """``step`` with the text of a fill into a masked or refused-as-sensitive field masked.
+
+    ``observed`` is the page the decision was made on. The agent loop applies it before it keeps a
+    step, so the text is in neither :class:`AgentRun`, the trace, the logs nor the history shown to
+    the model. Applying it twice changes nothing.
+    """
+    decision = step.decision
+    if not isinstance(decision, ActDecision) or not isinstance(decision.action, FillAction):
+        return step
+    if decision.action.text == MASK:
+        return step
+    target = observed.element(decision.action.agent_id)
+    refused = (
+        step.result is not None
+        and step.result.error is not None
+        and step.result.error.kind == "sensitive_input_blocked"
+    )
+    if not refused and (target is None or not target.value_masked):
+        return step
+    action = decision.action.model_copy(update={"text": MASK})
+    update: dict[str, object] = {"decision": decision.model_copy(update={"action": action})}
+    if step.result is not None:
+        update["result"] = step.result.model_copy(update={"action": action})
+    return step.model_copy(update=update)
 
 
 class DecisionContext(BaseModel):

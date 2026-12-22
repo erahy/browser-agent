@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-09
 - Amended by: ADR 0014 (runs that crash or are interrupted are written too)
+- Amended: 2026-12-22 (section 5: masking moved into the agent loop)
 
 ## Context
 
@@ -53,6 +54,14 @@ decision and in the action result) when the target was masked in the observation
 made on, or when the executor refused the action as sensitive input. Nothing else from the page is
 added to the trace.
 
+Amended 2026-12-22: the masking (`mask_step`, now next to `StepRecord` in `decision/models.py`) is
+applied by the agent loop before it keeps a step, not only by the trace writer. Until then the
+returned `AgentRun.steps` still held the raw text of a refused fill, so any caller that printed,
+logged or stored the run kept the very text the executor had refused to type. The trace writer
+still applies it, for callers that record steps of their own; masking twice changes nothing.
+Because the agent's executor never allows sensitive input, every fill into a masked field is
+refused and ends the run with `needs_human`, so the masked text never reaches a later prompt.
+
 ### 6. Opt-in, off by default
 
 `BrowserAgent(..., trace_dir=None)` writes nothing and behaves as before. With a directory, the
@@ -65,5 +74,7 @@ to `./traces` (git-ignored).
 - `duration_ms` of a traced run includes the time spent taking screenshots.
 - If the loop raises an unexpected exception, the folder keeps the step screenshots but has no
   `run.json`; only ended runs (any status) are written.
-- `AgentRun.steps` itself still contains the raw `fill` text; masking applies to the trace only.
+- `AgentRun.steps` holds the masked text too (since 2026-12-22). The model's own reply, which
+  contains the text, is not kept anywhere by the agent; a provider or proxy that logs requests is
+  outside its control.
 - Traces are files; there is no viewer yet.

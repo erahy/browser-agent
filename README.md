@@ -178,7 +178,7 @@ appears after a delay. Recovery strategies beyond "tell the model what failed" a
   with the steps so far ([ADR 0014](docs/adr/0014-traces-of-unfinished-runs.md)).
   A screenshot that fails is recorded as `screenshot: null` with the error, and the run goes on.
   The text of a `fill` aimed at a masked field (or refused as sensitive input) is written as
-  `********`. A rejected `finish` claim is a step with its `goal_check`. Without `trace_dir`
+  `********`, and is already masked in the returned `AgentRun.steps`. A rejected `finish` claim is a step with its `goal_check`. Without `trace_dir`
   nothing is written.
 - **Demo entry point** (`python -m browser_agent.demo`): see [Demo and traces](#demo-and-traces).
 - **Demo site** (`demo_site/`): a small static laptop shop: catalog, six detail pages, a working
@@ -613,11 +613,11 @@ src/browser_agent/
   browser/             session lifecycle, navigation results, events
   observation/         observe.js (runs in the page), models, observe_page()
   actions/             action models, ActionExecutor, target.js (runs in the page), verify
-  decision/            Decision models, DecisionModel protocol, prompt rendering, scripted model,
-                       OpenAI-compatible HTTP provider
+  decision/            Decision models, fill-text masking, DecisionModel protocol, prompt
+                       rendering, scripted model, OpenAI-compatible HTTP provider
   agent/               BrowserAgent loop and AgentRun
   evaluation/          GoalCheck, verify_goal, GoalVerdict
-  tracing/             TraceWriter, run.json models (RunTrace, TracedStep), masking
+  tracing/             TraceWriter, run.json models (RunTrace, TracedStep)
   scenarios.py         demo scenarios with goal checks and scripted solutions
   demo.py              python -m browser_agent.demo: all scenarios, traced, scripted or model
   cli.py               python -m browser_agent run "<goal>" --start-url URL

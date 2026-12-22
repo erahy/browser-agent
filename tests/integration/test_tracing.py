@@ -117,7 +117,7 @@ _ADD_ONE_TIME_CODE_FIELD = """() => {
 }"""
 
 
-async def test_a_refused_sensitive_fill_stays_masked_in_the_trace(
+async def test_a_refused_sensitive_fill_is_masked_in_the_run_and_the_trace(
     settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
 ) -> None:
     # A password field would end the run before the model is asked (login wall), so the refused
@@ -137,6 +137,14 @@ async def test_a_refused_sensitive_fill_stays_masked_in_the_trace(
         run = await BrowserAgent(session, model, trace_dir=tmp_path).run("Enter my sign-in code")
 
     assert run.status == "needs_human"
+    assert secret not in run.model_dump_json()
+    (kept,) = run.steps
+    assert isinstance(kept.decision, ActDecision)
+    assert isinstance(kept.decision.action, FillAction)
+    assert kept.decision.action.text == MASK
+    assert kept.result is not None
+    assert kept.result.error is not None
+    assert kept.result.error.kind == "sensitive_input_blocked"
     assert run.trace_dir is not None
     raw = (run.trace_dir / RUN_FILE).read_text(encoding="utf-8")
     assert secret not in raw

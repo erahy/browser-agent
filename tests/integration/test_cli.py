@@ -12,7 +12,8 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from functools import partial
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -292,3 +293,72 @@ def test_ctrl_c_ends_the_command_with_130_and_a_trace(
     assert f"run interrupted while deciding step 1; trace: {folder}" in caplog.text
     trace = RunTrace.model_validate_json((folder / "run.json").read_text(encoding="utf-8"))
     assert trace.status == "interrupted"
+
+
+_ONE_TIME_CODE_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Confirm sign-in</title></head>
+<body><main>
+  <h1>Confirm your sign-in</h1>
+  <label for="otp">Sign-in code</label>
+  <input id="otp" autocomplete="one-time-code">
+  <button type="button">Confirm</button>
+</main></body></html>
+"""
+
+
+class _QuietFiles(SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+
+@pytest.fixture
+def one_time_code_page(tmp_path: Path) -> Iterator[str]:
+    """URL of a page with a one-time-code field and no password field (so no login wall)."""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "confirm.html").write_text(_ONE_TIME_CODE_PAGE, encoding="utf-8")
+    http = ThreadingHTTPServer(("127.0.0.1", 0), partial(_QuietFiles, directory=str(site)))
+    thread = threading.Thread(target=http.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{http.server_address[1]}/confirm.html"
+    http.shutdown()
+    http.server_close()
+    thread.join()
+
+
+def test_a_refused_sensitive_fill_never_reaches_the_output_or_the_trace(
+    model_server: ModelServer, one_time_code_page: str, tmp_path: Path
+) -> None:
+    secret = "493817"
+    model_server.replies = [
+        lambda prompt: {
+            "kind": "act",
+            "action": {
+                "kind": "fill",
+                "agent_id": element_in_prompt(prompt, "input", "Sign-in code"),
+                "text": secret,
+            },
+            "reason": "enter the code",
+        }
+    ]
+    work = tmp_path / "work"
+    work.mkdir()
+
+    done = run_command(
+        model_server,
+        work,
+        "Confirm my sign-in",
+        "--start-url",
+        one_time_code_page,
+        "--trace-dir",
+        "out",
+        "-v",
+    )
+
+    assert done.returncode == 1, done.stderr
+    assert "Status: needs_human" in done.stdout
+    assert "1. fill: enter the code [failed:" in done.stdout
+    assert secret not in done.stdout
+    assert secret not in done.stderr
+    (folder,) = (work / "out").iterdir()
+    assert secret not in (folder / "run.json").read_text(encoding="utf-8")
