@@ -44,7 +44,7 @@ from browser_agent.scenarios import (
     WAIT_FOR_DELAYED_RESULTS,
     Scenario,
 )
-from browser_agent.tracing import FINAL_SCREENSHOT, MASK, RUN_FILE, RunTrace
+from browser_agent.tracing import FINAL_SCREENSHOT, MASK, RUN_FILE, RunTrace, write_report
 
 pytestmark = pytest.mark.browser
 
@@ -398,3 +398,31 @@ def test_ctrl_c_leaves_a_trace_of_the_steps_so_far(
     assert [step.index for step in trace.steps] == [1]
     assert trace.final_url == demo_server.url("search.html")
     assert png_files(folder) == ["step-001.png"]
+
+
+async def test_the_report_of_a_real_run_shows_its_screenshots_without_any_request(
+    settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    model = ScriptedDecisionModel(SEARCH_BY_PROCESSOR.scripted_solution())
+    async with BrowserSession(settings) as session:
+        run = await BrowserAgent(session, model, trace_dir=tmp_path).run(
+            SEARCH_BY_PROCESSOR.goal,
+            start_url=demo_server.url(SEARCH_BY_PROCESSOR.start_path),
+            check=SEARCH_BY_PROCESSOR.check,
+        )
+        assert run.trace_dir is not None
+        html = write_report(run.trace_dir).read_text(encoding="utf-8")
+
+        requests: list[str] = []
+        problems: list[str] = []
+        session.page.on("request", lambda request: requests.append(request.url))
+        session.page.on("console", lambda message: problems.append(message.text))
+        await session.page.set_content(html, wait_until="load")
+        widths = await session.page.eval_on_selector_all(
+            "img", "images => images.map(image => image.naturalWidth)"
+        )
+
+    assert len(widths) == len(run.steps) + 1
+    assert all(width > 0 for width in widths)
+    assert [url for url in requests if not url.startswith("data:")] == []
+    assert problems == []

@@ -181,6 +181,10 @@ appears after a delay. Recovery strategies beyond "tell the model what failed" a
   The text of a `fill` aimed at a masked field (or refused as sensitive input) is written as
   `********`, and is already masked in the returned `AgentRun.steps`. A rejected `finish` claim is a step with its `goal_check`. Without `trace_dir`
   nothing is written.
+- **Trace report**: `python -m browser_agent trace FOLDER` writes `report.html` next to a trace's
+  `run.json`: goal, plan, every step with its decision, result and screenshot, hand-offs and the goal
+  check, in one file without scripts or requests. Text from pages and the model is escaped
+  ([ADR 0016](docs/adr/0016-trace-report.md)).
 - **Demo entry point** (`python -m browser_agent.demo`): see [Demo and traces](#demo-and-traces).
 - **Demo site** (`demo_site/`): a small static laptop shop: catalog, six detail pages, a working
   client-side search form, a sign-in page, a page that opens an alert on load (and a confirm on
@@ -211,7 +215,6 @@ Design notes: [docs/adr/0001-architecture-and-observation-model.md](docs/adr/000
 - A verified live run with a real model (the OpenAI-compatible provider is tested only against
   a mocked HTTP transport so far), and providers with native APIs.
 - Recovery strategies beyond feeding failures back to the model.
-- A trace viewer (traces are files only: `run.json` and PNGs).
 
 ## Setup
 
@@ -361,6 +364,15 @@ left the page on step 1 with "Error: Postal code is required.", step 5 filled th
 error names, under a new plan, and step 6 submitted again. In scenario 7 step 2 clicked a button
 that the filter had already replaced; the click was refused and step 3 clicked the new one. In
 scenario 8 steps 1 and 3 each opened a new tab and steps 2 and 4 closed it again.
+
+To read a run step by step with its screenshots, turn its folder into one HTML file and open it:
+
+```powershell
+.venv\Scripts\python -m browser_agent trace C:\tmp\traces\20261220T151902Z-find-the-current-price-of-the-aero-16
+```
+
+The report shows what the trace holds, including typed text that was not masked and everything visible
+in the screenshots, so read it before sharing it.
 
 Each trace folder holds `step-001.png` ... `step-NNN.png`, `final.png` and `run.json`. A step in
 `run.json` is the agent's `StepRecord` plus its screenshot:
@@ -618,10 +630,10 @@ src/browser_agent/
                        rendering, scripted model, OpenAI-compatible HTTP provider
   agent/               BrowserAgent loop and AgentRun
   evaluation/          GoalCheck, verify_goal, GoalVerdict
-  tracing/             TraceWriter, run.json models (RunTrace, TracedStep)
+  tracing/             TraceWriter, run.json models (RunTrace, TracedStep), HTML report of a trace
   scenarios.py         demo scenarios with goal checks and scripted solutions
   demo.py              python -m browser_agent.demo: all scenarios, traced, scripted or model
-  cli.py               python -m browser_agent run "<goal>" --start-url URL
+  cli.py               python -m browser_agent run "<goal>" --start-url URL | trace FOLDER
   console.py           output helpers shared by demo.py and cli.py
 demo_site/             static demo shop
 tests/unit/            no browser

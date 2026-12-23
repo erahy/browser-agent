@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-22 (session 22)
+Last updated: 2026-12-23 (session 23)
 
 ## Objective
 
@@ -79,10 +79,10 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 8 | State verification | Done for actions (change report) and goals (GoalCheck verdicts); no LLM judge for open-ended goals |
 | 9 | DOM-based interaction | Done (data-agent-id targeting with live pre-checks) |
 | 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`, bounded `wait` for late content with timeouts as data; no strategies) |
-| 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; no viewer) |
+| 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; `trace FOLDER` writes a self-contained HTML report, ADR 0016) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
 | 13 | Reproducible demo scenarios | Done (8 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; one across new tabs; `python -m browser_agent.demo`) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0015, CI on GitHub Actions; no Docker) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0016, CI on GitHub Actions; no Docker) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; test-only scenario) |
 
 Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
@@ -231,10 +231,20 @@ or a key.
 ## Remaining tasks
 
 - A live run of the scenarios with a real model (Ollama not installed here, no API key).
-- Recovery strategies, a trace viewer.
+- Recovery strategies.
 - Docker setup.
 
+- 2026-12-23 (session 23): trace report. `python -m browser_agent trace FOLDER` writes one
+  `report.html` next to `run.json` (`tracing/report.py`: `render_report`, `write_report`): goal, plan,
+  steps with decision, result, dialogs, changes and embedded screenshot, hand-offs in their place,
+  warnings, goal checks. All text is escaped, no links, no script, a content security policy that blocks
+  requests, and only files directly in the folder are embedded. 14 new unit test cases and one that
+  loads a real run's report in Chromium. All 43 traces on this PC (since 2026-12-10) render. ADR 0016.
+
 ## Known bugs and limitations
+
+- The trace report shows whatever the trace holds: unmasked plan, reason and ordinary typed text, and the
+  screenshots. One report is one run; there is no list or comparison.
 
 - Plans are the model's notes: progress is what it claims, nothing compares actions with the plan,
   and only a failed step (not a successful one with a bad effect) triggers the reminder to revise.
@@ -303,6 +313,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-23 (session 23): `pytest` 448 passed (real headless Chromium included, run as four parallel
+parts), `ruff check`, `ruff format --check`, `mypy src` (strict, 34 source files) clean; `python -m
+browser_agent.demo` meets 8 of 8 goal checks. No live model run.
 
 2026-12-22 (session 22): `pytest` 433 passed (real headless Chromium included, run as four parallel
 parts), `ruff check`, `ruff format --check`, `mypy src` (strict, 33 source files) clean; `python -m
@@ -443,13 +457,14 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-22 either. Telling the model about a hand-off,
-the previous fallback, is done. Without Docker, take this instead: a trace viewer. `python -m
-browser_agent trace <run folder>` writes one self-contained `report.html` next to `run.json`: goal,
-status, plan, each step with its decision, result, changes and screenshot, hand-offs, warnings and the
-goal verdict. All page and model text is escaped, since it comes from untrusted pages; no script and
-no network access in the file. Cover escaping, a crashed run's trace and an older trace without the
-optional fields; new ADR.)
+(Carried over: Docker Desktop was not running on 2026-12-23 either. The trace report, the previous
+fallback, is done. Without Docker,
+take this instead: notice a run that goes in circles. When the model repeats an action
+that already succeeded without changing the page (same action, same URL, no changes) or cycles between
+the same two pages, say so in the next prompt, and end the run with a clear reason once it has repeated
+a bounded number of times, instead of spending the whole step budget. First check what the loop's
+failure counter and prompt already cover. Cover a repeated click, a repeated scroll that does move, a
+`wait` (repeating it is legitimate) and a two-page cycle; new ADR.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and

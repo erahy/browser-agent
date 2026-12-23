@@ -1,12 +1,15 @@
-"""Command line: ``python -m browser_agent run "<goal>" --start-url URL``.
+"""Command line: ``python -m browser_agent run "<goal>" --start-url URL`` and ``trace FOLDER``.
 
-Runs one goal on one site with the model server set by ``BROWSER_AGENT_LLM_*`` and prints how the
-run ended. The server is checked before a browser starts, so a wrong URL, key or model name is one
-line on stderr.
+``run`` works on one goal on one site with the model server set by ``BROWSER_AGENT_LLM_*`` and
+prints how the run ended. The server is checked before a browser starts, so a wrong URL, key or
+model name is one line on stderr.
 
 Without an ``--expect-*`` option a finished run is only the model's claim, and the output says so.
 With one or more, they form a :class:`GoalCheck`: a claim that fails it goes back to the model
 (within ``BROWSER_AGENT_MAX_GOAL_RETRIES``) and the exit code is 0 only if the check is met.
+
+``trace`` turns the trace folder of an earlier run into one HTML file. It needs neither a model
+nor a browser.
 """
 
 import argparse
@@ -36,6 +39,7 @@ from browser_agent.decision.models import ActDecision, HumanHandoff, StepRecord
 from browser_agent.decision.openai_compat import OpenAICompatDecisionModel
 from browser_agent.errors import BrowserLaunchError, DecisionProviderError
 from browser_agent.evaluation import GoalCheck, GoalVerdict
+from browser_agent.tracing import RUN_FILE, write_report
 
 EXIT_FINISHED: Final = 0
 """The goal check was met, or without one the model reported the goal as achieved (its claim)."""
@@ -141,6 +145,18 @@ def _parser() -> argparse.ArgumentParser:
         "terminal to deal with it there and continue the run",
     )
     run.add_argument("-v", "--verbose", action="store_true", help="log every step to stderr")
+    trace = commands.add_parser(
+        "trace",
+        help="Write a readable report of a traced run.",
+        description=(
+            "Writes report.html next to the run.json in FOLDER: every step with its decision, "
+            "result and screenshot in one file that loads nothing else. Prints its path. Exit "
+            "codes: 0 written, 2 FOLDER holds no readable trace or cannot be written."
+        ),
+    )
+    trace.add_argument(
+        "folder", type=Path, metavar="FOLDER", help="trace folder of one run (holds run.json)"
+    )
     return parser
 
 
@@ -158,6 +174,8 @@ def goal_check(args: argparse.Namespace) -> GoalCheck | None:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     tolerate_unencodable_output()
+    if args.command == "trace":
+        return _report(args.folder)
     logging.basicConfig(format="%(levelname)s: %(message)s")
     if args.verbose:
         logging.getLogger("browser_agent").setLevel(logging.INFO)
@@ -200,6 +218,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 def human_helper(*, headed: bool, stdin: TextIO) -> HumanHelper | None:
     """Hand a CAPTCHA or a sign-in to a person only if they can see the window and answer."""
     return TerminalHelper() if headed and stdin.isatty() else None
+
+
+def _report(folder: Path) -> int:
+    try:
+        print(write_report(folder))
+    except OSError as error:
+        return _refuse(f"cannot read or write the trace: {error}")
+    except ValidationError as error:
+        return _refuse(
+            f"{folder / RUN_FILE} is not a run trace: {error.error_count()} invalid value(s)"
+        )
+    return EXIT_FINISHED
 
 
 def _refuse(message: str) -> int:
