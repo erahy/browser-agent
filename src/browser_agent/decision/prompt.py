@@ -8,6 +8,8 @@ A plan the model sent earlier is shown back to it, with the step it said it is o
 When the goal check rejected a ``finish`` claim, the context gets a section saying so, with the
 feedback of each unmet criterion: what went wrong, never the expected value.
 
+When the last step only repeated an earlier one, the context says so and asks for something else.
+
 When a person dealt with a sign-in or a CAPTCHA, the steps say so at the point where it happened.
 """
 
@@ -116,6 +118,8 @@ def render_step(step: StepRecord) -> str:
     lines += [f"   - {change}" for change in step.changes]
     if step.result is not None and not step.changes and step.error is None:
         lines.append("   - nothing visible changed")
+    if step.repeat_of is not None:
+        lines.append(f"   - same action on the same page as step {step.repeat_of}")
     return "\n".join(lines)
 
 
@@ -153,6 +157,16 @@ def render_rejection(step: StepRecord) -> str:
     return "\n".join(lines)
 
 
+def render_repeat(step: StepRecord) -> str:
+    """Tells the model that its last step got it nowhere new."""
+    return (
+        f"You are going in circles: step {step.index} did the same thing on the same page as step "
+        f"{step.repeat_of}. Doing it again will not help, and the run is stopped if this goes on. "
+        "Try a different action, finish if you already have what the goal asks for, or ask a "
+        "human."
+    )
+
+
 def render_plan(plan: Plan, *, last_step_failed: bool = False) -> str:
     """The plan with the current step marked, and a nudge to rethink it after a failed step."""
     origin = "made" if plan.revision == 1 else "revised"
@@ -167,9 +181,11 @@ def render_plan(plan: Plan, *, last_step_failed: bool = False) -> str:
 def render_context(context: DecisionContext, *, history_steps: int = DEFAULT_HISTORY_STEPS) -> str:
     """The user message for one decision: goal, plan, recent steps, a rejected claim, the page."""
     rejected = context.rejected_finish
+    last = context.history[-1] if context.history else None
+    repeated = last if last is not None and last.repeat_of is not None else None
     plan: list[str] = []
     if context.plan is not None:
-        failed = bool(context.history) and context.history[-1].failed
+        failed = last is not None and last.failed
         plan = ["", render_plan(context.plan, last_step_failed=failed)]
     return "\n".join(
         [
@@ -180,6 +196,7 @@ def render_context(context: DecisionContext, *, history_steps: int = DEFAULT_HIS
             "Steps so far:",
             *render_history(context, history_steps=history_steps),
             *([] if rejected is None else ["", render_rejection(rejected)]),
+            *([] if repeated is None else ["", render_repeat(repeated)]),
             "",
             "Current page:",
             render_observation(context.observation),

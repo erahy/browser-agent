@@ -34,6 +34,7 @@ def test_defaults() -> None:
     assert settings.artifacts_dir == Path("artifacts")
     assert settings.max_steps == 25
     assert settings.max_consecutive_failures == 3
+    assert settings.max_repeated_steps == 3
     assert settings.max_goal_retries == 1
 
 
@@ -82,6 +83,8 @@ def test_ignores_unrelated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         ("max_steps", 0),
         ("max_steps", 501),
         ("max_consecutive_failures", 0),
+        ("max_repeated_steps", -1),
+        ("max_repeated_steps", 51),
         ("max_goal_retries", -1),
         ("max_goal_retries", 11),
     ],

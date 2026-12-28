@@ -69,8 +69,10 @@ class RunTrace(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    format_version: Literal[1, 2] = Field(
-        default=2, description="2 added the statuses crashed and interrupted; 1 still loads."
+    format_version: Literal[1, 2, 3] = Field(
+        default=3,
+        description="2 added the statuses crashed and interrupted, 3 going_in_circles and "
+        "repeat_of on steps; 1 and 2 still load.",
     )
     goal: str
     start_url: str | None

@@ -38,6 +38,13 @@ class BrowserSettings(BaseSettings):
         description="Failed steps in a row (invalid answer, refused action, browser error) "
         "after which a run stops.",
     )
+    max_repeated_steps: int = Field(
+        default=3,
+        ge=0,
+        le=50,
+        description="Steps in a row that repeat an earlier action on an unchanged page, after "
+        "which a run stops; 0 never stops a run for this.",
+    )
     max_goal_retries: int = Field(
         default=1,
         ge=0,

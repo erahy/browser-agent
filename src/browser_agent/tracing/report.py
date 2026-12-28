@@ -135,6 +135,8 @@ def _step(step: TracedStep, folder: Path) -> str:
     if step.result is not None:
         facts += _result(step.result)
     facts += [("Changed", change) for change in step.changes]
+    if step.repeat_of is not None:
+        facts.append(("Repeats", f"step {step.repeat_of}: same action on the same page"))
     facts.append(("Page after", step.url))
     parts = [_tag("h3", f"Step {step.index}: {what}" + (" (failed)" if step.failed else ""))]
     if step.error is not None:

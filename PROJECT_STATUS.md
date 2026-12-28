@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-23 (session 23)
+Last updated: 2026-12-28 (session 24)
 
 ## Objective
 
@@ -30,7 +30,7 @@ src/browser_agent/
                     ScriptedDecisionModel + element_id (deterministic, not an LLM);
                     plan.py: Plan (steps, current, revision) and update_plan, the model's own notes
   agent/            BrowserAgent.run(goal, start_url): observe -> decide -> perform -> record,
-                    step budget, consecutive-failure limit, CAPTCHA and login-wall hand-off
+                    step budget, consecutive-failure limit, repeated-step limit (repeats.py), CAPTCHA and login-wall hand-off
                     (human_handoff_reason); AgentRun with an optional GoalVerdict
   evaluation/       GoalCheck (url regex, page texts, answer texts, exact finish.data values),
                     verify_goal -> GoalVerdict (met / not_met / unverifiable, per criterion)
@@ -78,11 +78,11 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 7 | Action execution loop | Done (observe -> decide -> act -> record, step budget, failure limit; scripted model only) |
 | 8 | State verification | Done for actions (change report) and goals (GoalCheck verdicts); no LLM judge for open-ended goals |
 | 9 | DOM-based interaction | Done (data-agent-id targeting with live pre-checks) |
-| 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`, bounded `wait` for late content with timeouts as data; no strategies) |
+| 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`, bounded `wait` for late content with timeouts as data, repeated steps pointed out to the model and a run that goes in circles stopped, ADR 0017; no strategies) |
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; `trace FOLDER` writes a self-contained HTML report, ADR 0016) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
 | 13 | Reproducible demo scenarios | Done (8 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; one across new tabs; `python -m browser_agent.demo`) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0016, CI on GitHub Actions; no Docker) |
+| 14 | Documentation and deployment | Partial (README, ADRs 0001-0017, CI on GitHub Actions; no Docker) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; test-only scenario) |
 
 Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
@@ -241,8 +241,18 @@ or a key.
   requests, and only files directly in the folder are embedded. 14 new unit test cases and one that
   loads a real run's report in Chromium. All 43 traces on this PC (since 2026-12-10) render. ADR 0016.
 
+- 2026-12-28 (session 24): runs that go in circles. `agent/repeats.py` marks a step that does the same
+  action on the same visible page state as an earlier one (`StepRecord.repeat_of`), which covers a button
+  without effect and a walk between two pages. The prompt says so and asks for something else; after
+  `BROWSER_AGENT_MAX_REPEATED_STEPS` in a row (default 3, 0 = never) the run ends as `going_in_circles`.
+  Waits, scrolls that moved and failed steps do not count; a hand-off to a person clears the memory. Trace
+  format 3 (1 and 2 still load), shown in the trace report. 19 new test cases, 5 in Chromium. ADR 0017.
+
 ## Known bugs and limitations
 
+- Circles: a page whose text changes on every load never counts as the same, content past the observation
+  limits is not compared, and polling by reloading an unchanged page is stopped after three repeats. How a
+  real model reacts to the message is unmeasured.
 - The trace report shows whatever the trace holds: unmasked plan, reason and ordinary typed text, and the
   screenshots. One report is one run; there is no list or comparison.
 
@@ -313,6 +323,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-28 (session 24): `pytest` 467 passed (real headless Chromium included, run as four parallel
+parts), `ruff check`, `ruff format --check`, `mypy src` (strict, 35 source files) clean; `python -m
+browser_agent.demo` meets 8 of 8 goal checks. No live model run.
 
 2026-12-23 (session 23): `pytest` 448 passed (real headless Chromium included, run as four parallel
 parts), `ruff check`, `ruff format --check`, `mypy src` (strict, 34 source files) clean; `python -m
@@ -457,14 +471,11 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-23 either. The trace report, the previous
-fallback, is done. Without Docker,
-take this instead: notice a run that goes in circles. When the model repeats an action
-that already succeeded without changing the page (same action, same URL, no changes) or cycles between
-the same two pages, say so in the next prompt, and end the run with a clear reason once it has repeated
-a bounded number of times, instead of spending the whole step budget. First check what the loop's
-failure counter and prompt already cover. Cover a repeated click, a repeated scroll that does move, a
-`wait` (repeating it is legitimate) and a two-page cycle; new ADR.)
+(Carried over: Docker Desktop was not running on 2026-12-28 either. Noticing a run that goes in circles, the
+previous fallback, is done. Without Docker, take this instead: a ninth demo scenario that shows it. The
+scripted model repeats an action that has no effect on a demo page, is told, changes course and meets the
+goal check; the demo output names the repeated steps. Update the "8 of 8" count in the README, the tests
+and the Dockerfile step below.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and

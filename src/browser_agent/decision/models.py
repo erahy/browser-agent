@@ -122,6 +122,11 @@ class StepRecord(BaseModel):
         "None if the step worked.",
     )
     url: str = Field(description="Page URL after the step.")
+    repeat_of: int | None = Field(
+        default=None,
+        description="Index of the first step that did the same action on the same page state; "
+        "None when the step did something new.",
+    )
     goal_check: GoalVerdict | None = Field(
         default=None,
         description="Goal check of a finish claim, with every criterion's expected and observed "

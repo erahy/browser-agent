@@ -187,7 +187,7 @@ async def test_run_json_round_trips_with_screenshot_names(tmp_path: Path) -> Non
     raw = (recorder.folder / RUN_FILE).read_text(encoding="utf-8")
     assert RunTrace.model_validate_json(raw) == trace
     document = json.loads(raw)
-    assert document["format_version"] == 2
+    assert document["format_version"] == 3
     assert document["goal"] == "Find laptops"
     assert document["start_url"] == "http://127.0.0.1:8000/search.html"
     assert document["model"] == "scripted"

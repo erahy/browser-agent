@@ -22,7 +22,7 @@ appears after a delay. Recovery strategies beyond "tell the model what failed" a
 
 - **Configuration** (`browser_agent.config.BrowserSettings`): headless mode, viewport, navigation
   and action timeouts, the longest allowed wait (`max_wait_ms`), artifacts directory, run limits
-  (`max_steps`, `max_consecutive_failures`, `max_goal_retries`). Read from `BROWSER_AGENT_*` environment variables or
+  (`max_steps`, `max_consecutive_failures`, `max_repeated_steps`, `max_goal_retries`). Read from `BROWSER_AGENT_*` environment variables or
   a `.env` file, validated by pydantic-settings. See `.env.example`. Model server settings are
   `browser_agent.config.LLMSettings` (`BROWSER_AGENT_LLM_*`).
 - **Browser session** (`browser_agent.browser.BrowserSession`): async context manager that
@@ -105,8 +105,15 @@ appears after a delay. Recovery strategies beyond "tell the model what failed" a
   with a status: `finished`, `needs_human` (CAPTCHA or login form on the page, a refused
   sensitive input, or the model asked), `step_budget_exhausted` (`BROWSER_AGENT_MAX_STEPS`),
   `too_many_failures` (`BROWSER_AGENT_MAX_CONSECUTIVE_FAILURES` failed steps in a row),
-  `model_error` or `browser_error`. Invalid answers, refused actions, action timeouts and navigation errors are
+  `going_in_circles` (below), `model_error` or `browser_error`. Invalid answers, refused actions, action timeouts and navigation errors are
   recorded and shown to the model on the next step instead of ending the run.
+- **Runs in circles**: a step that does the same action on the same visible page state as an earlier
+  one is marked (`StepRecord.repeat_of`) and the model is told to try something else. After
+  `BROWSER_AGENT_MAX_REPEATED_STEPS` such steps in a row (default 3, 0 turns the stop off) the run
+  ends as `going_in_circles` instead of spending the rest of its budget. That covers a button that
+  does nothing and a walk back and forth between two pages. Waits and scrolls that move the page do
+  not count. A page whose text changes on every load (a clock, a counter) is never seen as the same.
+  See [docs/adr/0017-runs-in-circles.md](docs/adr/0017-runs-in-circles.md).
 - **Login-wall stop**: a page with a visible password field (`signals.likely_login_wall`) ends
   the run with `needs_human` and the reason "a login form (visible password field) is shown on
   <url>; a human must sign in", before the model is asked about that page, whatever it planned.

@@ -16,7 +16,10 @@ One run:
    reports what changed; the new observation is used for the next decision. ``ask_human`` ends
    the run; so does ``finish``, unless the goal check rejects it and a retry is left (below).
 5. Record every step, failed ones included, and stop when the step budget or the
-   consecutive-failure limit is reached.
+   consecutive-failure limit is reached, or when the run goes in circles: too many steps in a row
+   that did the same thing on the same page state as an earlier step (see
+   :mod:`browser_agent.agent.repeats` and ``docs/adr/0017-runs-in-circles.md``). The model is told
+   about each such step first.
 
 Failures that the model can react to are recorded and the loop continues: an invalid answer,
 an action the executor refused (stale id, hidden or disabled element), a navigation error or an
@@ -50,6 +53,7 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from browser_agent.actions.executor import ActionExecutor
+from browser_agent.agent.repeats import RepeatTracker
 from browser_agent.browser.session import BrowserSession
 from browser_agent.decision.base import DecisionModel
 from browser_agent.decision.models import (
@@ -79,6 +83,7 @@ RunStatus = Literal[
     "needs_human",
     "step_budget_exhausted",
     "too_many_failures",
+    "going_in_circles",
     "model_error",
     "browser_error",
 ]
@@ -166,7 +171,7 @@ class BrowserAgent:
     """Runs goals in one :class:`BrowserSession` with one :class:`DecisionModel`.
 
     Limits come from the session's settings (``max_steps``, ``max_consecutive_failures``,
-    ``max_goal_retries``).
+    ``max_repeated_steps``, ``max_goal_retries``).
     With ``trace_dir``, each run is traced into its own folder under it (see
     :mod:`browser_agent.tracing`) and :attr:`AgentRun.trace_dir` says where. With ``human``, a
     CAPTCHA or a sign-in is handed to that person instead of ending the run; give one only when
@@ -242,10 +247,12 @@ class _Run:
         settings = agent._session.settings
         self.max_steps = settings.max_steps
         self.max_failures = settings.max_consecutive_failures
+        self.max_repeats = settings.max_repeated_steps
         self.goal_retries_left = settings.max_goal_retries
         self.steps: list[StepRecord] = []
         self.plan: Plan | None = None
         self.failures_in_a_row = 0
+        self.repeats = RepeatTracker()
         self.last_rejected: StepRecord | None = None
         self.warnings: list[str] = []
         self.handoffs: list[HumanHandoff] = []
@@ -347,6 +354,13 @@ class _Run:
                     f"{self.failures_in_a_row} failed steps in a row",
                     url=observation.url,
                 )
+            if self.max_repeats and self.repeats.in_a_row >= self.max_repeats:
+                return self.finish(
+                    "going_in_circles",
+                    f"{self.repeats.in_a_row} steps in a row did the same thing on the same page "
+                    "as an earlier step",
+                    url=observation.url,
+                )
 
         return self.finish(
             "step_budget_exhausted",
@@ -410,6 +424,7 @@ class _Run:
                 )
             )
             if still is None:
+                self.repeats.reset()
                 logger.info("the person is done; continuing on %s", after.url)
                 return after
             reason, observation = still, after
@@ -493,6 +508,7 @@ class _Run:
                 decision=decision,
                 result=result,
                 changes=outcome.verification.changes,
+                repeat_of=self.repeats.note(index, decision.action, observation, result),
                 error=None
                 if result.error is None
                 else f"{result.error.kind}: {result.error.message}",
@@ -517,6 +533,8 @@ class _Run:
             what = f"act {decision.action.kind}"
         if step.failed:
             logger.warning("step %d (%s) failed: %s", step.index, what, step.error)
+        elif step.repeat_of is not None:
+            logger.warning("step %d (%s) repeats step %d", step.index, what, step.repeat_of)
         else:
             logger.info("step %d (%s) on %s", step.index, what, step.url)
         if self.recorder is not None:
