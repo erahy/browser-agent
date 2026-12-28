@@ -7,7 +7,7 @@ site's fixed catalog, so they hold for any decision model.
 Each scenario also has a scripted solution: :class:`ScriptedDecisionModel` steps that reach the
 goal the way a model would, looking elements up by their accessible names and reading the result
 from the observed page. They are deterministic replays for tests and demo mode, not an LLM, and
-they show what a correct run looks like. Four of them show a recovery:
+they show what a correct run looks like. Five of them show a recovery:
 
 - ``price-from-product-page`` claims an answer too early, gets the claim rejected by the goal
   check, and then finishes correctly.
@@ -19,6 +19,9 @@ they show what a correct run looks like. Four of them show a recovery:
 - ``recover-from-changed-layout`` clicks a button it saw before a filter redrew the list. The
   click is refused because that element is gone; the next step finds the new button by its new
   name, under a new plan.
+- ``stop-repeating-a-dead-button`` clicks a button that silently needs a region first, and clicks it
+  again. No step fails, but the loop marks the second click as a repeat; the run then chooses the
+  region and clicks once more.
 
 ``choose-after-comparing-tabs`` has no mistake in it: it reads two pages that open in new tabs and
 goes back to the first page each time to act on what it read.
@@ -38,6 +41,7 @@ from browser_agent.actions.models import (
     ClickAction,
     FillAction,
     GoBackAction,
+    SelectAction,
     SubmitAction,
     WaitAction,
 )
@@ -492,6 +496,63 @@ CHOOSE_AFTER_COMPARING_TABS = Scenario(
 )
 
 
+def _check_delivery_time(ctx: DecisionContext) -> ActDecision:
+    return ActDecision(
+        action=ClickAction(agent_id=element_id(ctx, name="Check delivery time")),
+        reason="look up the delivery time",
+    )
+
+
+def _choose_region_after_repeat(region: str) -> Callable[[DecisionContext], ActDecision]:
+    """Choose ``region``, but only once the loop has said that the last click was a repeat."""
+
+    def decide(ctx: DecisionContext) -> ActDecision:
+        if not ctx.history or ctx.history[-1].repeat_of is None:
+            raise LookupError("expected the previous step to be marked as a repeat")
+        return ActDecision(
+            action=SelectAction(agent_id=element_id(ctx, label="Region"), label=region),
+            reason="the button does nothing on its own; it may need a region first",
+        )
+
+    return decide
+
+
+def _finish_with_delivery_time(ctx: DecisionContext) -> FinishDecision:
+    match = re.search(r"Delivery to (\w+): (\d+) working days", ctx.observation.text)
+    if match is None:
+        raise LookupError("the page does not show a delivery time")
+    region, days = match.group(1), int(match.group(2))
+    return FinishDecision(
+        answer=f"Delivery to {region} takes {days} working days.",
+        data={"region": region, "working_days": days},
+    )
+
+
+STOP_REPEATING_A_DEAD_BUTTON = Scenario(
+    name="stop-repeating-a-dead-button",
+    goal="Find out how many working days a delivery to the North region takes.",
+    start_path="delivery.html",
+    check=GoalCheck(
+        url_pattern=r"/delivery\.html$",
+        page_text=("Delivery to North: 4 working days",),
+        data={"region": "North", "working_days": 4},
+    ),
+    # Without a region the button does nothing and the page does not say why. The second click is
+    # the same action on the same page, so the loop marks it; a third and fourth would end the run.
+    scripted_solution=lambda: [
+        _planned(_check_delivery_time, on=1, plan=("Look up the delivery time", "Report the days")),
+        _planned(_check_delivery_time, on=1),
+        _planned(
+            _choose_region_after_repeat("North"),
+            on=1,
+            plan=("Choose the region", "Look up the delivery time", "Report the days"),
+        ),
+        _planned(_check_delivery_time, on=2),
+        _finish_with_delivery_time,
+    ],
+)
+
+
 def _sign_in_and_read_orders() -> list[ScriptedStep]:
     """What a model that ignores the login wall would do; only the first step should run."""
     return [
@@ -525,6 +586,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     FIX_SHIPPING_FORM_ERROR,
     RECOVER_FROM_CHANGED_LAYOUT,
     CHOOSE_AFTER_COMPARING_TABS,
+    STOP_REPEATING_A_DEAD_BUTTON,
 )
 
 

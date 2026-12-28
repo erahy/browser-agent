@@ -40,3 +40,12 @@ every step.
 - Polling by reloading a page that has not changed ends after three repeats; `wait` with a text is the
   action for that, or a higher limit.
 - How a real model reacts to the message is unmeasured; the tests use the scripted model.
+
+## Addendum (2026-12-28): a demo scenario
+
+`stop-repeating-a-dead-button` shows decisions 1 and 2 in the demo. The page `delivery.html` has a button
+that does nothing, and says nothing, until a region is chosen. The scripted solution clicks it twice and
+changes course only if the loop has marked the second click, so the scenario fails if that stops working.
+The demo prints repeated steps next to failed ones. The stop itself (decision 3) stays out of the demo,
+because its right outcome is an unmet goal, and is covered by a test on the same page. Script and recovery
+are both prepared, so this says nothing about how a real model reacts.

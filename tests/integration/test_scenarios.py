@@ -28,6 +28,7 @@ from browser_agent.scenarios import (
     SCENARIOS,
     SEARCH_BY_PROCESSOR,
     STOP_AT_LOGIN_WALL,
+    STOP_REPEATING_A_DEAD_BUTTON,
     WAIT_FOR_DELAYED_RESULTS,
     Scenario,
 )
@@ -361,8 +362,38 @@ async def test_returning_by_address_instead_of_going_back_is_not_met(
     assert failed == ["page shows 'Spec sheets opened (2): Aero 16 Pro, Lumen 15 Studio'"]
 
 
+async def test_a_repeated_dead_click_is_marked_and_the_run_changes_course(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    run = await run_scenario(settings, demo_server, STOP_REPEATING_A_DEAD_BUTTON)
+
+    assert run.goal_met
+    assert run.answer == "Delivery to North takes 4 working days."
+    assert not any(step.failed for step in run.steps), "a click without effect is not a failure"
+    assert [step.repeat_of for step in run.steps] == [None, 1, None, None, None]
+    assert run.plan is not None
+    assert (run.plan.revision, run.plan.set_at_step) == (2, 3)
+
+
+async def test_repeating_the_dead_click_until_the_limit_ends_the_run(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    clicks = STOP_REPEATING_A_DEAD_BUTTON.scripted_solution()[:2]
+    run = await run_scenario(
+        settings,
+        demo_server,
+        STOP_REPEATING_A_DEAD_BUTTON,
+        [*clicks, clicks[1], clicks[1], clicks[1]],
+    )
+
+    assert run.status == "going_in_circles"
+    assert [step.repeat_of for step in run.steps] == [None, 1, 1, 1]
+    assert not run.goal_met
+
+
 @pytest.mark.parametrize(
-    "path", ["slow-search.html", "shipping.html", "stock-list.html", "shortlist.html"]
+    "path",
+    ["slow-search.html", "shipping.html", "stock-list.html", "shortlist.html", "delivery.html"],
 )
 async def test_new_demo_pages_raise_no_human_hand_off_signals(
     session: BrowserSession, demo_server: DemoServer, path: str

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Delivery times - Laptop Shop (demo)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <span class="brand">Laptop Shop (demo)</span>
+    <nav>
+      <a href="index.html">Catalog</a>
+      <a href="search.html">Search</a>
+      <a href="account.html">Account</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Delivery times</h1>
+    <form id="delivery-form">
+      <label for="region">Region</label>
+      <select id="region" name="region">
+        <option value="">Choose a region</option>
+        <option value="North">North</option>
+        <option value="Coast">Coast</option>
+        <option value="Islands">Islands</option>
+      </select>
+      <button type="button" id="check">Check delivery time</button>
+    </form>
+    <p id="delivery" role="status"></p>
+  </main>
+  <script>
+    const WORKING_DAYS = { North: 4, Coast: 2, Islands: 9 };
+    document.getElementById("check").addEventListener("click", () => {
+      const region = document.getElementById("region").value;
+      // Deliberately poor design: without a region the button does nothing and says nothing.
+      if (!region) return;
+      document.getElementById("delivery").textContent =
+        `Delivery to ${region}: ${WORKING_DAYS[region]} working days`;
+    });
+  </script>
+</body>
+</html>

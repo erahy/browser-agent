@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-28 (session 24)
+Last updated: 2026-12-28 (session 25)
 
 ## Objective
 
@@ -36,13 +36,14 @@ src/browser_agent/
                     verify_goal -> GoalVerdict (met / not_met / unverifiable, per criterion)
   tracing/          TraceWriter: per-run folder <UTC start>-<goal slug>, step-NNN.png after
                     every recorded step, final.png, run.json (RunTrace / TracedStep)
-  scenarios.py      7 demo scenarios (goal, start page, GoalCheck, scripted solution), plus
+  scenarios.py      9 demo scenarios (goal, start page, GoalCheck, scripted solution), plus
                     STOP_AT_LOGIN_WALL (test-only, not in SCENARIOS)
   demo.py           python -m browser_agent.demo [--model scripted|openai_compat]: all
                     scenarios, traced, exit 0/1 (2 = model server not usable)
 demo_site/          static laptop shop: catalog, 6 detail pages, search, delayed-results search,
-                    two-step shipping form, stock list that redraws itself, sign-in, orders page
-                    with a sign-in panel, alert, CAPTCHA marker
+                    two-step shipping form, stock list that redraws itself, shortlist with new tabs,
+                    delivery times with a silent button, sign-in, orders page with a sign-in panel,
+                    alert, CAPTCHA marker
 ```
 
 Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
@@ -81,7 +82,7 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`, bounded `wait` for late content with timeouts as data, repeated steps pointed out to the model and a run that goes in circles stopped, ADR 0017; no strategies) |
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; `trace FOLDER` writes a self-contained HTML report, ADR 0016) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
-| 13 | Reproducible demo scenarios | Done (8 scenarios with checks and scripted solutions, four with a recovery: rejected finish, late content, form validation error, changed layout; one across new tabs; `python -m browser_agent.demo`) |
+| 13 | Reproducible demo scenarios | Done (9 scenarios with checks and scripted solutions, five with a recovery: rejected finish, late content, form validation error, changed layout, repeated dead button; one across new tabs; `python -m browser_agent.demo`) |
 | 14 | Documentation and deployment | Partial (README, ADRs 0001-0017, CI on GitHub Actions; no Docker) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; test-only scenario) |
 
@@ -248,6 +249,12 @@ or a key.
   Waits, scrolls that moved and failed steps do not count; a hand-off to a person clears the memory. Trace
   format 3 (1 and 2 still load), shown in the trace report. 19 new test cases, 5 in Chromium. ADR 0017.
 
+- 2026-12-28 (session 25): ninth demo scenario, `stop-repeating-a-dead-button`, on the new page
+  `demo_site/delivery.html`: a button that silently needs a region first. The scripted solution clicks it
+  twice and chooses the region only if the loop marked the second click as a repeat. The demo prints
+  repeated steps. A test on the same page covers the run that keeps clicking and ends as
+  `going_in_circles`. 4 new test cases in Chromium; ADR 0017 addendum.
+
 ## Known bugs and limitations
 
 - Circles: a page whose text changes on every load never counts as the same, content past the observation
@@ -323,6 +330,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-28 (session 25): `pytest` 471 passed (real headless Chromium included, run in parallel parts),
+`ruff check`, `ruff format --check`, `mypy src` (strict, 35 source files) clean; `python -m
+browser_agent.demo` meets 9 of 9 goal checks. No live model run.
 
 2026-12-28 (session 24): `pytest` 467 passed (real headless Chromium included, run as four parallel
 parts), `ruff check`, `ruff format --check`, `mypy src` (strict, 35 source files) clean; `python -m
@@ -464,23 +475,23 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 1. Docker image for the demo and the `run` command (Docker Desktop runs on this PC when the user has
    it open).
-2. A live run of the eight scenarios and of `run` with Ollama once it is installed with a model
+2. A live run of the nine scenarios and of `run` with Ollama once it is installed with a model
    pulled (user action), with and without plans.
 3. An opt-out or a narrower rule for the login-wall stop on sites with a sign-in box on every page,
    once a real run shows how often it gets in the way.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-28 either. Noticing a run that goes in circles, the
-previous fallback, is done. Without Docker, take this instead: a ninth demo scenario that shows it. The
-scripted model repeats an action that has no effect on a demo page, is told, changes course and meets the
-goal check; the demo output names the repeated steps. Update the "8 of 8" count in the README, the tests
-and the Dockerfile step below.)
+(Carried over: Docker Desktop was not running on 2026-12-28 either. The previous fallback, a scenario that
+shows a repeated step, is done. Without Docker, take this instead: a demo command that also shows the runs
+whose right outcome is not a met goal. `python -m browser_agent.demo --stops` runs `stop-at-login-wall`
+and a run on `delivery.html` that keeps clicking, and checks each against its expected status
+(`needs_human`, `going_in_circles`) with its own count, so "N of N goal checks met" stays as it is.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and
 the default command `python -m browser_agent.demo --trace-dir /tmp/traces`. Check whether Chromium's
 sandbox works for that user without extra container privileges; if it does not, document the
 trade-off in an ADR rather than silently passing `--no-sandbox`. Add `.dockerignore` and a CI job
-that builds the image and requires "8 of 8 scenario goal checks met", following
+that builds the image and requires "9 of 9 scenario goal checks met", following
 agent-orchestrator's `Dockerfile` and CI job.

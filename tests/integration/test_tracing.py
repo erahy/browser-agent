@@ -200,8 +200,9 @@ def test_demo_runs_every_scenario_and_reports_where_traces_are(
     assert "  rejected claim at step 1: The Aero 16 Pro costs $1,499." in output
     assert "    failed: data['price'] == '$1,349' (got '$1,499')" in output
     assert "  rejected claim at step 3: 0 matching laptop(s): none" in output
-    assert "[6/8] fix-shipping-form-error" in output
+    assert f"[6/{len(SCENARIOS)}] fix-shipping-form-error" in output
     assert "  failed step 2: element_not_found: " in output
+    assert "  repeated step 2: same action on the same page as step 1" in output
 
 
 async def test_a_rejected_claim_and_the_retry_are_in_run_json(
