@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-28 (session 25)
+Last updated: 2026-12-29 (session 27)
 
 ## Objective
 
@@ -82,7 +82,7 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`, bounded `wait` for late content with timeouts as data, repeated steps pointed out to the model and a run that goes in circles stopped, ADR 0017; no strategies) |
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; `trace FOLDER` writes a self-contained HTML report, ADR 0016) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
-| 13 | Reproducible demo scenarios | Done (9 scenarios with checks and scripted solutions, five with a recovery: rejected finish, late content, form validation error, changed layout, repeated dead button; one across new tabs; `python -m browser_agent.demo`; `--stops` runs the two scenarios that must end in a stop) |
+| 13 | Reproducible demo scenarios | Done (10 scenarios with checks and scripted solutions, six with a recovery: rejected finish, late content, form validation error, changed layout, repeated dead button, dead link and dialog; one across new tabs; `python -m browser_agent.demo`; `--stops` runs the two scenarios that must end in a stop) |
 | 14 | Documentation and deployment | Partial (README, ADRs 0001-0017, CI on GitHub Actions; no Docker) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; shown by `demo --stops`) |
 
@@ -261,7 +261,16 @@ or a key.
   count is separate, so "N of N goal checks met" is unchanged. Scripted decisions only. 6 new test cases,
   5 of them in Chromium; addenda to ADRs 0011 and 0017.
 
+- 2026-12-29 (session 27): the change report names an HTTP error page (status 400 or more) and quotes the text
+  of a dialog. Both were in the result and the trace, but the model never saw them. Tenth demo scenario,
+  `get-past-a-dead-link-and-a-dialog`, on the new page `demo_site/warranty.html`: a link to a missing page,
+  then a form whose `alert` holds the code to enter. The demo prints both. 11 new test cases, 3 of them in
+  Chromium; ADR 0002 addendum.
+
 ## Known bugs and limitations
+
+- An HTTP error or a dialog on the start page is not reported to the model: only actions have a change report.
+- A `confirm` is always dismissed, so a goal that needs one accepted cannot be reached.
 
 - Circles: a page whose text changes on every load never counts as the same, content past the observation
   limits is not compared, and polling by reloading an unchanged page is stopped after three repeats. How a
@@ -336,6 +345,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-29 (session 27): `pytest` 488 passed (real headless Chromium included, run in parallel parts),
+`ruff check`, `ruff format --check`, `mypy src` (strict, 35 source files) clean; `python -m
+browser_agent.demo` meets 10 of 10 goal checks and `--stops` 2 of 2 expected stops. No live model run.
 
 2026-12-29 (session 26): `pytest` 477 passed (real headless Chromium included, run in parallel parts),
 `ruff check`, `ruff format --check`, `mypy src` (strict, 35 source files) clean; `python -m
@@ -485,24 +498,24 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 1. Docker image for the demo and the `run` command (Docker Desktop runs on this PC when the user has
    it open).
-2. A live run of the nine scenarios and of `run` with Ollama once it is installed with a model
+2. A live run of the ten scenarios and of `run` with Ollama once it is installed with a model
    pulled (user action), with and without plans.
 3. An opt-out or a narrower rule for the login-wall stop on sites with a sign-in box on every page,
    once a real run shows how often it gets in the way.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-29 either. The previous fallback, `demo --stops`, is
-done. Without Docker, take this instead: a demo scenario for the two required failure cases that none
-shows yet, a failed navigation and an unexpected dialog. One goal on a new page: a link leads to a page
-that does not exist (check first how the loop reports a 404 and a refused connection), the run goes back
-and takes another way, and a dialog opens on it. Read `demo_site/alert.html` and the dialog handling
-in `browser/events.py` first; the scripted solution must react to what the step reports.)
+(Carried over: Docker Desktop was not running on 2026-12-29 either. The previous fallback, the scenario with a
+dead link and a dialog, is done. Without Docker, take this instead: tell the model about an HTTP error and
+about dialogs on the start page. `BrowserSession.navigate` returns the status and `session.events` holds the
+dialogs, but `_Run.execute` drops both, so `run --start-url` on a missing page starts as if nothing had
+happened. Pass them to the first decision through the context and the prompt, add an HTTP error to
+`AgentRun.warnings`, and test with a missing start page and with `demo_site/alert.html`.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and
 the default command `python -m browser_agent.demo --trace-dir /tmp/traces`. Check whether Chromium's
 sandbox works for that user without extra container privileges; if it does not, document the
 trade-off in an ADR rather than silently passing `--no-sandbox`. Add `.dockerignore` and a CI job
-that builds the image and requires "9 of 9 scenario goal checks met", following
+that builds the image and requires "10 of 10 scenario goal checks met", following
 agent-orchestrator's `Dockerfile` and CI job.

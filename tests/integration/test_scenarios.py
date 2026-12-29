@@ -16,13 +16,16 @@ from browser_agent.decision import (
     ScriptedDecisionModel,
     ScriptedStep,
     element_id,
+    render_context,
 )
+from browser_agent.demo import format_run
 from browser_agent.demo_server import DemoServer
 from browser_agent.observation import observe_page
 from browser_agent.scenarios import (
     CHOOSE_AFTER_COMPARING_TABS,
     EXTRACT_DETAIL_SPECS,
     FIX_SHIPPING_FORM_ERROR,
+    GET_PAST_A_DEAD_LINK_AND_A_DIALOG,
     PRICE_FROM_PRODUCT_PAGE,
     RECOVER_FROM_CHANGED_LAYOUT,
     SCENARIOS,
@@ -416,9 +419,46 @@ async def test_repeating_the_dead_click_until_the_limit_ends_the_run(
     assert not run.goal_met
 
 
+async def test_a_404_page_and_a_dialog_reach_the_model_and_are_worked_around(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    scenario = GET_PAST_A_DEAD_LINK_AND_A_DIALOG
+    model = ScriptedDecisionModel(scenario.scripted_solution())
+    async with BrowserSession(settings) as session:
+        run = await BrowserAgent(session, model).run(
+            scenario.goal, start_url=demo_server.url(scenario.start_path), check=scenario.check
+        )
+
+    assert run.goal_met
+    assert run.answer == "The Terra 14 Rugged (T14R) has a warranty of 36 months."
+    assert not any(step.failed for step in run.steps)
+    dead_link, _back, _fill, look_up, *_ = run.steps
+    assert dead_link.result is not None
+    assert dead_link.result.http_status == 404
+    assert look_up.result is not None
+    assert [dialog.dialog_type for dialog in look_up.result.dialogs] == ["alert"]
+
+    # What a real model would read before the decision that follows each of them.
+    assert "The server answered with HTTP error 404 (Not Found)" in render_context(model.calls[1])
+    after_dialog = model.calls[4]
+    assert "Its model code is T14R." in render_context(after_dialog)
+    assert "T14R" not in after_dialog.observation.text, "only the dialog gave the code"
+
+    printed = format_run("[1/1]", scenario, run)
+    assert "HTTP error at step 1: 404" in printed
+    assert "dialog at step 4 (alert, dismissed): " in printed
+
+
 @pytest.mark.parametrize(
     "path",
-    ["slow-search.html", "shipping.html", "stock-list.html", "shortlist.html", "delivery.html"],
+    [
+        "slow-search.html",
+        "shipping.html",
+        "stock-list.html",
+        "shortlist.html",
+        "delivery.html",
+        "warranty.html",
+    ],
 )
 async def test_new_demo_pages_raise_no_human_hand_off_signals(
     session: BrowserSession, demo_server: DemoServer, path: str

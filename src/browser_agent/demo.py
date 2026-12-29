@@ -3,8 +3,8 @@
 ``python -m browser_agent.demo [--trace-dir traces] [--model scripted|openai_compat]`` starts the
 local demo site, runs each scenario in :mod:`browser_agent.scenarios` in headless Chromium and
 prints the goal, the number of steps, the run status, the steps that failed or only repeated an
-earlier one, any finish claim the goal check rejected (with the criteria that failed), the final
-goal verdict and the trace folder.
+earlier one, HTTP error pages and dialogs the run met, any finish claim the goal check rejected
+(with the criteria that failed), the final goal verdict and the trace folder.
 
 By default the decisions come from :class:`ScriptedDecisionModel`, a deterministic replay, not a
 language model. With ``--model openai_compat`` they come from an OpenAI-compatible server
@@ -126,6 +126,17 @@ def format_run(position: str, scenario: Scenario, run: AgentRun) -> str:
         for step in run.steps
         if step.repeat_of is not None
     ]
+    for step in run.steps:
+        if step.result is None:
+            continue
+        status = step.result.http_status
+        if status is not None and status >= 400:
+            lines.append(f"  HTTP error at step {step.index}: {status}")
+        lines += [
+            f"  dialog at step {step.index} ({dialog.dialog_type}, {dialog.response}): "
+            + " ".join(dialog.message.split())
+            for dialog in step.result.dialogs
+        ]
     for step in run.rejected_finishes:
         claim = step.decision.answer if isinstance(step.decision, FinishDecision) else ""
         lines.append(f"  rejected claim at step {step.index}: {claim}")

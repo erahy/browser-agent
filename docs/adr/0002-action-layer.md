@@ -91,3 +91,20 @@ goal-evaluation milestone.
   timer) is not waited for, and the next observation may fail or see the old page; elements
   hidden with `opacity: 0` (e.g. custom-styled checkboxes) count as not visible, as in
   observation.
+
+## Addendum (2026-12-29): error pages and dialog text in the change report
+
+The model reads the change report, not the `ActionResult`. Until now two facts stopped at the result: the
+HTTP status of a loaded document, and what a dialog said. The report told the model that a dialog had
+opened, but not its text, and left it to guess from the page that a link had led to an error page.
+
+- A status of 400 or more adds a line that names the status and says that this is an error page. The step
+  still succeeds: the click did what a click does, and an error page can hold what the goal needs. A
+  connection that fails altogether still raises `ActionNavigationError` and makes the step a failed one.
+- A dialog line quotes the message on one line, cut at 300 characters. The page wrote it, so it is untrusted
+  text like the rest of the page, and quoting keeps it apart from the report's own words.
+- Dialogs are still dismissed before the model sees them. It can react to what one said, but cannot accept a
+  `confirm`.
+
+The scenario `get-past-a-dead-link-and-a-dialog` needs both lines: its scripted solution raises when either is
+missing. How a real model uses them is unmeasured.

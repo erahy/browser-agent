@@ -7,7 +7,7 @@ site's fixed catalog, so they hold for any decision model.
 Each scenario also has a scripted solution: :class:`ScriptedDecisionModel` steps that reach the
 goal the way a model would, looking elements up by their accessible names and reading the result
 from the observed page. They are deterministic replays for tests and demo mode, not an LLM, and
-they show what a correct run looks like. Five of them show a recovery:
+they show what a correct run looks like. Six of them show a recovery:
 
 - ``price-from-product-page`` claims an answer too early, gets the claim rejected by the goal
   check, and then finishes correctly.
@@ -22,6 +22,9 @@ they show what a correct run looks like. Five of them show a recovery:
 - ``stop-repeating-a-dead-button`` clicks a button that silently needs a region first, and clicks it
   again. No step fails, but the loop marks the second click as a repeat; the run then chooses the
   region and clicks once more.
+- ``get-past-a-dead-link-and-a-dialog`` follows a link to a page that does not exist, goes back and
+  looks the answer up in a form instead. The form answers with a dialog, and only its text says what
+  to enter.
 
 ``choose-after-comparing-tabs`` has no mistake in it: it reads two pages that open in new tabs and
 goes back to the first page each time to act on what it read.
@@ -565,6 +568,77 @@ STOP_REPEATING_A_DEAD_BUTTON = Scenario(
 )
 
 
+WARRANTY_LAPTOP = "Terra 14 Rugged"
+
+
+def _go_back_from_error_page(ctx: DecisionContext) -> ActDecision:
+    """Go back, but only if the last step was reported as having reached an HTTP 404 page."""
+    if not ctx.history or not any("HTTP error 404" in c for c in ctx.history[-1].changes):
+        raise LookupError("expected the previous step to report an HTTP 404 page")
+    return ActDecision(action=GoBackAction(), reason="the guide does not exist; try the form")
+
+
+def _enter_code_from_dialog(ctx: DecisionContext) -> ActDecision:
+    """Fill in the model code that the dialog of the last step gave."""
+    changes = ctx.history[-1].changes if ctx.history else ()
+    match = re.search(r"Dialog \(alert\).*model code is (\w+)\.", "\n".join(changes))
+    if match is None:
+        raise LookupError("expected the previous step to report a dialog with the model code")
+    return ActDecision(
+        action=FillAction(agent_id=element_id(ctx, label="Model code"), text=match.group(1)),
+        reason="the dialog gave the code to enter",
+    )
+
+
+def _finish_with_warranty(ctx: DecisionContext) -> FinishDecision:
+    match = re.search(r"Warranty of (\w+): (\d+) months", ctx.observation.text)
+    if match is None:
+        raise LookupError("the page does not show a warranty")
+    code, months = match.group(1), int(match.group(2))
+    return FinishDecision(
+        answer=f"The {WARRANTY_LAPTOP} ({code}) has a warranty of {months} months.",
+        data={"code": code, "months": months},
+    )
+
+
+def _look_up_warranty(ctx: DecisionContext) -> ActDecision:
+    return ActDecision(
+        action=ClickAction(agent_id=element_id(ctx, name="Look up warranty")),
+        reason="look up the warranty",
+    )
+
+
+GET_PAST_A_DEAD_LINK_AND_A_DIALOG = Scenario(
+    name="get-past-a-dead-link-and-a-dialog",
+    goal=f"Find out how many months of warranty the {WARRANTY_LAPTOP} has, and its model code.",
+    start_path="warranty.html",
+    check=GoalCheck(
+        url_pattern=r"/warranty\.html$",
+        page_text=("Warranty of T14R: 36 months",),
+        data={"code": "T14R", "months": 36},
+    ),
+    # No step fails: the browser shows the server's 404 page, and the session answers the dialog by
+    # itself. Both are only in what the step reports, and the script goes on only if they are there.
+    scripted_solution=lambda: [
+        _planned(
+            _open_link("Warranty guide for all models"),
+            on=1,
+            plan=("Open the warranty guide", "Report the warranty"),
+        ),
+        _planned(
+            _go_back_from_error_page,
+            on=1,
+            plan=("Go back to the form", "Look up the laptop", "Report the warranty"),
+        ),
+        _planned(_fill("Model code", WARRANTY_LAPTOP), on=2),
+        _planned(_look_up_warranty, on=2),
+        _planned(_enter_code_from_dialog, on=2),
+        _planned(_look_up_warranty, on=2),
+        _finish_with_warranty,
+    ],
+)
+
+
 def _sign_in_and_read_orders() -> list[ScriptedStep]:
     """What a model that ignores the login wall would do; only the first step should run."""
     return [
@@ -614,6 +688,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     RECOVER_FROM_CHANGED_LAYOUT,
     CHOOSE_AFTER_COMPARING_TABS,
     STOP_REPEATING_A_DEAD_BUTTON,
+    GET_PAST_A_DEAD_LINK_AND_A_DIALOG,
 )
 
 

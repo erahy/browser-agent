@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Warranty - Laptop Shop (demo)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <span class="brand">Laptop Shop (demo)</span>
+    <nav>
+      <a href="index.html">Catalog</a>
+      <a href="search.html">Search</a>
+      <a href="account.html">Account</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Warranty</h1>
+    <!-- The guide does not exist on purpose: the link leads to an HTTP 404 page. -->
+    <p><a href="warranty-guide.html">Warranty guide for all models</a></p>
+    <form id="warranty-form">
+      <label for="model-code">Model code</label>
+      <input id="model-code" name="model_code" type="text">
+      <button type="button" id="look-up">Look up warranty</button>
+    </form>
+    <p id="warranty" role="status"></p>
+  </main>
+  <script>
+    const CODES = { "Terra 14 Rugged": "T14R", "Aero 14": "A14", "Pico 12": "P12" };
+    const MONTHS = { T14R: 36, A14: 24, P12: 12 };
+    document.getElementById("look-up").addEventListener("click", () => {
+      const entered = document.getElementById("model-code").value.trim();
+      const status = document.getElementById("warranty");
+      status.textContent = "";
+      if (entered in MONTHS) {
+        status.textContent = `Warranty of ${entered}: ${MONTHS[entered]} months`;
+      } else if (entered in CODES) {
+        // Only the dialog tells the code; the page itself never shows it.
+        alert(`"${entered}" is a name, not a code. Its model code is ${CODES[entered]}.`);
+      } else {
+        alert("Unknown model code.");
+      }
+    });
+  </script>
+</body>
+</html>

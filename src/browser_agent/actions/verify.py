@@ -1,5 +1,7 @@
 """Compare the observations taken before and after an action. Facts only, no goal judgement."""
 
+from http import HTTPStatus
+
 from browser_agent.actions.models import (
     Action,
     ActionResult,
@@ -15,6 +17,8 @@ from browser_agent.observation.models import InteractiveElement, PageObservation
 
 # observe.js collapses whitespace and cuts values at this many characters.
 _OBSERVED_VALUE_LIMIT = 500
+# A page writes its dialogs, so their length is not under our control.
+_DIALOG_TEXT_LIMIT = 300
 
 
 def verify_action(
@@ -30,6 +34,11 @@ def verify_action(
         changes.append("The tab was closed; back on the page it was opened from")
     if new_document and result.tab != "closed":
         changes.append("A new document was loaded (element ids restarted)")
+    if result.http_status is not None and result.http_status >= 400:
+        changes.append(
+            f"The server answered with HTTP error {_describe_status(result.http_status)}; "
+            "this is an error page, not the page that was asked for"
+        )
     if before.url != after.url:
         changes.append(f"URL changed from {before.url} to {after.url}")
     if before.title != after.title:
@@ -90,7 +99,10 @@ def verify_action(
                 f"Waited {result.wait.waited_ms} ms until the page showed {action.text!r}"
             )
     for dialog in result.dialogs:
-        changes.append(f"Dialog ({dialog.dialog_type}) opened and was {dialog.response}")
+        changes.append(
+            f"Dialog ({dialog.dialog_type}) opened and was {dialog.response}; "
+            + _describe_dialog_text(dialog.message)
+        )
     for error in result.page_errors:
         changes.append(f"Page error: {error.message}")
 
@@ -112,6 +124,22 @@ def verify_action(
         new_page_errors=len(result.page_errors),
         changes=tuple(changes),
     )
+
+
+def _describe_status(status: int) -> str:
+    try:
+        return f"{status} ({HTTPStatus(status).phrase})"
+    except ValueError:
+        return str(status)
+
+
+def _describe_dialog_text(message: str) -> str:
+    text = " ".join(message.split())
+    if not text:
+        return "it had no text"
+    if len(text) > _DIALOG_TEXT_LIMIT:
+        text = text[:_DIALOG_TEXT_LIMIT] + " [...]"
+    return f"it said {text!r}"
 
 
 def _verify_target(

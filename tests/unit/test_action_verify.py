@@ -1,5 +1,7 @@
 from typing import Any
 
+import pytest
+
 from browser_agent.actions import (
     ActionResult,
     CheckAction,
@@ -164,7 +166,53 @@ def test_new_document_skips_element_comparison() -> None:
     assert verification.elements_removed == ()
     assert verification.new_dialogs == 1
     assert verification.changes[0] == "A new document was loaded (element ids restarted)"
-    assert "Dialog (alert) opened and was dismissed" in verification.changes
+    assert "Dialog (alert) opened and was dismissed; it said 'Hi'" in verification.changes
+
+
+@pytest.mark.parametrize(
+    ("message", "described"),
+    [
+        ("Line one\n\n  line two", "it said 'Line one line two'"),
+        ("  ", "it had no text"),
+        ("x" * 301, f"it said '{'x' * 300} [...]'"),
+    ],
+)
+def test_dialog_text_is_one_line_of_limited_length(message: str, described: str) -> None:
+    page = observation(element("e1"))
+    action = ClickAction(agent_id="e1")
+    dialog = DialogEvent(
+        dialog_type="confirm",
+        message=message,
+        default_value="",
+        page_url=URL,
+        response="dismissed",
+    )
+    verification = verify_action(action, result(action, dialogs=(dialog,)), page, page)
+    assert verification.changes == (f"Dialog (confirm) opened and was dismissed; {described}",)
+
+
+@pytest.mark.parametrize(
+    ("status", "described"),
+    [
+        (200, None),
+        (304, None),
+        (404, "404 (Not Found)"),
+        (503, "503 (Service Unavailable)"),
+        (599, "599"),
+    ],
+)
+def test_an_http_error_page_is_named_as_one(status: int, described: str | None) -> None:
+    page = observation(element("e1"))
+    action = ClickAction(agent_id="e1")
+    verification = verify_action(action, result(action, http_status=status), page, page)
+    assert verification.changes == (
+        ()
+        if described is None
+        else (
+            f"The server answered with HTTP error {described}; "
+            "this is an error page, not the page that was asked for",
+        )
+    )
 
 
 def test_failed_action_does_not_claim_a_match() -> None:
