@@ -82,9 +82,9 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 10 | Error recovery | Partial (failed steps fed back to the model, re-observe after raised errors, failure limit, rejected `finish` claims fed back and retried within `max_goal_retries`, bounded `wait` for late content with timeouts as data, repeated steps pointed out to the model and a run that goes in circles stopped, ADR 0017; no strategies) |
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; `trace FOLDER` writes a self-contained HTML report, ADR 0016) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
-| 13 | Reproducible demo scenarios | Done (9 scenarios with checks and scripted solutions, five with a recovery: rejected finish, late content, form validation error, changed layout, repeated dead button; one across new tabs; `python -m browser_agent.demo`) |
+| 13 | Reproducible demo scenarios | Done (9 scenarios with checks and scripted solutions, five with a recovery: rejected finish, late content, form validation error, changed layout, repeated dead button; one across new tabs; `python -m browser_agent.demo`; `--stops` runs the two scenarios that must end in a stop) |
 | 14 | Documentation and deployment | Partial (README, ADRs 0001-0017, CI on GitHub Actions; no Docker) |
-| - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; test-only scenario) |
+| - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; shown by `demo --stops`) |
 
 Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
 (observation, planning, action execution) are done in code; on 2026-12-17 CI came first, then the
@@ -255,6 +255,12 @@ or a key.
   repeated steps. A test on the same page covers the run that keeps clicking and ends as
   `going_in_circles`. 4 new test cases in Chromium; ADR 0017 addendum.
 
+- 2026-12-29 (session 26): `python -m browser_agent.demo --stops` runs the scenarios whose right outcome is
+  a stop: `stop-at-login-wall` (`needs_human`) and the new `stop-going-in-circles` (`going_in_circles`).
+  `Scenario.expected_status` and `ended_as_expected` compare each run with the stop it must end in; the
+  count is separate, so "N of N goal checks met" is unchanged. Scripted decisions only. 6 new test cases,
+  5 of them in Chromium; addenda to ADRs 0011 and 0017.
+
 ## Known bugs and limitations
 
 - Circles: a page whose text changes on every load never counts as the same, content past the observation
@@ -330,6 +336,10 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-29 (session 26): `pytest` 477 passed (real headless Chromium included, run in parallel parts),
+`ruff check`, `ruff format --check`, `mypy src` (strict, 35 source files) clean; `python -m
+browser_agent.demo` meets 9 of 9 goal checks and `--stops` 2 of 2 expected stops. No live model run.
 
 2026-12-28 (session 25): `pytest` 471 passed (real headless Chromium included, run in parallel parts),
 `ruff check`, `ruff format --check`, `mypy src` (strict, 35 source files) clean; `python -m
@@ -482,11 +492,12 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-28 either. The previous fallback, a scenario that
-shows a repeated step, is done. Without Docker, take this instead: a demo command that also shows the runs
-whose right outcome is not a met goal. `python -m browser_agent.demo --stops` runs `stop-at-login-wall`
-and a run on `delivery.html` that keeps clicking, and checks each against its expected status
-(`needs_human`, `going_in_circles`) with its own count, so "N of N goal checks met" stays as it is.)
+(Carried over: Docker Desktop was not running on 2026-12-29 either. The previous fallback, `demo --stops`, is
+done. Without Docker, take this instead: a demo scenario for the two required failure cases that none
+shows yet, a failed navigation and an unexpected dialog. One goal on a new page: a link leads to a page
+that does not exist (check first how the loop reports a 404 and a refused connection), the run goes back
+and takes another way, and a dialog opens on it. Read `demo_site/alert.html` and the dialog handling
+in `browser/events.py` first; the scripted solution must react to what the step reports.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and

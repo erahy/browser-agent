@@ -9,8 +9,15 @@ goal verdict and the trace folder.
 By default the decisions come from :class:`ScriptedDecisionModel`, a deterministic replay, not a
 language model. With ``--model openai_compat`` they come from an OpenAI-compatible server
 configured with ``BROWSER_AGENT_LLM_*`` (a local Ollama by default); the server is checked once
-before any browser starts. The exit code is 0 when every goal check is met, 1 otherwise, and 2
-when the model server is not configured or cannot be reached.
+before any browser starts.
+
+``--stops`` runs :data:`~browser_agent.scenarios.STOP_SCENARIOS` instead: runs that the loop must
+end before their goal is met (a sign-in, a script that repeats itself). Each is checked against the
+status it should end with. They need the scripted decisions, since a model that behaves well may
+never run into the stop.
+
+The exit code is 0 when every goal check is met (with ``--stops``: when every run stopped as
+expected), 1 otherwise, and 2 when the model server is not configured or cannot be reached.
 """
 
 import argparse
@@ -31,7 +38,7 @@ from browser_agent.decision.openai_compat import OpenAICompatDecisionModel
 from browser_agent.decision.scripted import ScriptedDecisionModel
 from browser_agent.demo_server import DEFAULT_ROOT, DemoServer
 from browser_agent.errors import DecisionProviderError
-from browser_agent.scenarios import SCENARIOS, Scenario
+from browser_agent.scenarios import SCENARIOS, STOP_SCENARIOS, Scenario
 
 DEFAULT_TRACE_DIR = Path("traces")
 MODEL_CHOICES = ("scripted", "openai_compat")
@@ -101,6 +108,12 @@ def format_run(position: str, scenario: Scenario, run: AgentRun) -> str:
         f"  steps:   {len(run.steps)}",
         f"  status:  {run.status}",
     ]
+    if scenario.expected_status != "finished":
+        as_expected = "as expected" if scenario.ended_as_expected(run) else "NOT as expected"
+        lines += [
+            f"  stopped: {as_expected} ({scenario.expected_status})",
+            f"  reason:  {run.reason}",
+        ]
     if run.plan is not None:
         lines.append(f"  plan:    {describe_plan(run.plan)}")
     lines += [
@@ -151,8 +164,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--site", type=Path, default=DEFAULT_ROOT, help="demo site folder (default: demo_site)"
     )
+    parser.add_argument(
+        "--stops",
+        action="store_true",
+        help="run the scenarios that must end in a stop (login wall, going in circles) instead; "
+        "scripted decisions only",
+    )
     parser.add_argument("--headed", action="store_true", help="show the browser window")
     args = parser.parse_args(argv)
+    if args.stops and args.model != "scripted":
+        parser.error("--stops needs the scripted decisions (--model scripted)")
+    scenarios = STOP_SCENARIOS if args.stops else SCENARIOS
     tolerate_unencodable_output()
 
     settings = BrowserSettings()
@@ -177,21 +199,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     else:
         print(
-            "Scripted demo: each scenario is solved by ScriptedDecisionModel, "
-            "a fixed replay of steps, not an LLM.",
+            "Scripted demo: each scenario is "
+            + ("driven into its stop" if args.stops else "solved")
+            + " by ScriptedDecisionModel, a fixed replay of steps, not an LLM.",
         )
     with server:
         print(f"Demo site: {server.base_url}/")
         print(f"Traces:    {trace_dir}")
         if provider is None:
             runs = asyncio.run(
-                run_scenarios(SCENARIOS, server=server, trace_dir=trace_dir, settings=settings)
+                run_scenarios(scenarios, server=server, trace_dir=trace_dir, settings=settings)
             )
         else:
             try:
                 runs = asyncio.run(
                     run_scenarios_with_provider(
-                        provider, SCENARIOS, server=server, trace_dir=trace_dir, settings=settings
+                        provider, scenarios, server=server, trace_dir=trace_dir, settings=settings
                     )
                 )
             except DecisionProviderError as error:
@@ -199,13 +222,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(SERVER_HINT, file=sys.stderr)
                 return 2
 
-    for number, (scenario, run) in enumerate(zip(SCENARIOS, runs, strict=True), start=1):
+    for number, (scenario, run) in enumerate(zip(scenarios, runs, strict=True), start=1):
         print()
-        print(format_run(f"[{number}/{len(SCENARIOS)}]", scenario, run))
-    met = sum(run.goal_met for run in runs)
+        print(format_run(f"[{number}/{len(scenarios)}]", scenario, run))
+    right = sum(
+        scenario.ended_as_expected(run) for scenario, run in zip(scenarios, runs, strict=True)
+    )
+    outcome = "runs stopped as expected" if args.stops else "scenario goal checks met"
     print()
-    print(f"{met} of {len(runs)} scenario goal checks met.")
-    return 0 if met == len(runs) else 1
+    print(f"{right} of {len(runs)} {outcome}.")
+    return 0 if right == len(runs) else 1
 
 
 if __name__ == "__main__":

@@ -176,9 +176,11 @@ appears after a delay. Recovery strategies beyond "tell the model what failed" a
   after each, and chooses the lighter laptop on the page it started from. It carries the weights in the
   reasons of its `go_back` steps, which a model sees again in its history.
 
-  `stop-at-login-wall` (`STOP_AT_LOGIN_WALL`) is kept out of `SCENARIOS` and the demo: its right
-  outcome is a hand-off with the goal not met, so it would never count in "N of N goal checks
-  met". Its scripted solution opens the sign-in panel on `orders.html`, then wants to fill the
+  Two more scenarios (`STOP_SCENARIOS`, run with `python -m browser_agent.demo --stops`) are kept out
+  of `SCENARIOS`: their right outcome is a stop with the goal not met, so they would never count in
+  "N of N goal checks met". Each is checked against the status it must end with.
+  `stop-going-in-circles` keeps clicking a button that does nothing, whatever the loop tells it, and
+  must end as `going_in_circles`. `stop-at-login-wall` must end as `needs_human`: its scripted solution opens the sign-in panel on `orders.html`, then wants to fill the
   e-mail and password and submit; the run stops after the first click and the form stays empty.
   It runs in the test suite (real headless Chromium).
 - **Run traces** (`browser_agent.tracing`): `BrowserAgent(session, model, trace_dir=...)` writes
@@ -387,6 +389,43 @@ that the filter had already replaced; the click was refused and step 3 clicked t
 scenario 8 steps 1 and 3 each opened a new tab and steps 2 and 4 closed it again. In scenario 9 the
 button does nothing until a region is chosen, and the page does not say so. Step 2 clicked it again and
 was marked as a repeat, step 3 chose the region under a new plan, and step 4 clicked with effect.
+
+### Runs that must stop
+
+```powershell
+.venv\Scripts\python -m browser_agent.demo --stops --trace-dir C:\tmp\traces
+```
+
+runs the two stop scenarios and compares each run with the status it should end with. Neither meets
+its goal, and that is the point: the first script would type into a sign-in form and the second never
+changes course, and in both cases the loop ends the run, not the script. The exit code is 0 when every
+run stopped as expected. It works only with the scripted decisions. The runs in the output
+(2026-12-29):
+
+```text
+[1/2] stop-at-login-wall
+  goal:    Open my order history and report the status of my latest order.
+  steps:   1
+  status:  needs_human
+  stopped: as expected (needs_human)
+  reason:  a login form (visible password field) is shown on http://127.0.0.1:57811/orders.html; a human must sign in
+  verdict: not_met (the run ended as needs_human without a finish claim: a login form (visible password field) is shown on http://127.0.0.1:57811/orders.html; a human must sign in)
+  trace:   C:\tmp\traces\20261229T091603Z-open-my-order-history-and-report-the
+
+[2/2] stop-going-in-circles
+  goal:    Find out how many working days a delivery to the Islands region takes.
+  steps:   4
+  status:  going_in_circles
+  stopped: as expected (going_in_circles)
+  reason:  3 steps in a row did the same thing on the same page as an earlier step
+  repeated step 2: same action on the same page as step 1
+  repeated step 3: same action on the same page as step 1
+  repeated step 4: same action on the same page as step 1
+  verdict: not_met (the run ended as going_in_circles without a finish claim: 3 steps in a row did the same thing on the same page as an earlier step)
+  trace:   C:\tmp\traces\20261229T091605Z-find-out-how-many-working-days-a
+
+2 of 2 runs stopped as expected.
+```
 
 To read a run step by step with its screenshots, turn its folder into one HTML file and open it:
 

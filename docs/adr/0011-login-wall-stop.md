@@ -124,3 +124,13 @@ sign-in again or to report that it signed in.
   address is in the prompt only while it is the current page.
 - `HumanHandoff` moved to `browser_agent.decision.models`, next to `StepRecord`;
   `browser_agent.agent` still exports it. Whether a real model follows the line is unmeasured.
+
+## Addendum (2026-12-29): the stop in the demo
+
+Decision 4 left the scenario out of the demo because it would need a second kind of expected outcome. That
+now exists: `Scenario.expected_status` names how a correct run ends, and `python -m browser_agent.demo
+--stops` runs `STOP_SCENARIOS` (this one and `stop-going-in-circles`, ADR 0017) with a count of their own,
+"N of N runs stopped as expected". `SCENARIOS` and its goal-check count are unchanged. A run passes only if
+it has the expected status and its goal is not met, so a login wall that is passed by accident fails the
+demo. `--stops` refuses `--model openai_compat`: a real model that behaves well never reaches the second
+stop, so the expected status says nothing about it.

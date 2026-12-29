@@ -49,3 +49,9 @@ changes course only if the loop has marked the second click, so the scenario fai
 The demo prints repeated steps next to failed ones. The stop itself (decision 3) stays out of the demo,
 because its right outcome is an unmet goal, and is covered by a test on the same page. Script and recovery
 are both prepared, so this says nothing about how a real model reacts.
+
+## Addendum (2026-12-29): the stop in the demo
+
+Decision 3 is now shown too: `python -m browser_agent.demo --stops` runs `stop-going-in-circles`, a script
+that keeps clicking the same dead button, and expects the run to end as `going_in_circles` (ADR 0011,
+addendum of the same date).

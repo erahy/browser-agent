@@ -205,6 +205,46 @@ def test_demo_runs_every_scenario_and_reports_where_traces_are(
     assert "  repeated step 2: same action on the same page as step 1" in output
 
 
+def test_demo_stops_compares_each_run_with_its_expected_stop(
+    demo_server: DemoServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["--stops", "--trace-dir", str(tmp_path), "--site", str(demo_server.root)]
+    assert demo.main(argv) == 0
+
+    output = capsys.readouterr().out
+    assert "[1/2] stop-at-login-wall" in output
+    assert "  stopped: as expected (needs_human)" in output
+    assert "[2/2] stop-going-in-circles" in output
+    assert "  stopped: as expected (going_in_circles)" in output
+    assert "  reason:  3 steps in a row did the same thing" in output
+    assert output.endswith("2 of 2 runs stopped as expected.\n")
+    assert "goal checks met" not in output
+    assert len([path for path in tmp_path.iterdir() if path.is_dir()]) == 2
+
+
+def test_demo_stops_fails_when_a_run_does_not_stop_as_expected(
+    demo_server: DemoServer,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("BROWSER_AGENT_MAX_REPEATED_STEPS", "0")
+    monkeypatch.setenv("BROWSER_AGENT_MAX_STEPS", "5")
+    argv = ["--stops", "--trace-dir", str(tmp_path), "--site", str(demo_server.root)]
+    assert demo.main(argv) == 1
+
+    output = capsys.readouterr().out
+    assert "  stopped: NOT as expected (going_in_circles)" in output
+    assert output.endswith("1 of 2 runs stopped as expected.\n")
+
+
+def test_demo_stops_refuses_a_model_server(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        demo.main(["--stops", "--model", "openai_compat"])
+    assert stopped.value.code == 2
+    assert "--stops needs the scripted decisions" in capsys.readouterr().err
+
+
 async def test_a_rejected_claim_and_the_retry_are_in_run_json(
     settings: BrowserSettings, demo_server: DemoServer, tmp_path: Path
 ) -> None:

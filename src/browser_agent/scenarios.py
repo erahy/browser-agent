@@ -30,6 +30,9 @@ goes back to the first page each time to act on what it read.
 correct outcome is a ``needs_human`` stop with the goal not met, and it would turn the demo's
 "N of N goal checks met" into a count that is never complete. Its scripted solution would fill in
 the sign-in form and submit it; the loop must stop before the model is asked for the fill.
+:data:`STOP_GOING_IN_CIRCLES` is kept apart for the same reason: its script never stops clicking a
+button that does nothing, and the loop must end the run as ``going_in_circles``. Both are in
+:data:`STOP_SCENARIOS`, whose runs are compared with :attr:`Scenario.expected_status`.
 """
 
 import re
@@ -45,6 +48,7 @@ from browser_agent.actions.models import (
     SubmitAction,
     WaitAction,
 )
+from browser_agent.agent.loop import AgentRun, RunStatus
 from browser_agent.decision.models import ActDecision, DecisionContext, FinishDecision
 from browser_agent.decision.scripted import ScriptedAnswer, ScriptedStep, element_id
 from browser_agent.evaluation.goal import GoalCheck
@@ -59,6 +63,14 @@ class Scenario:
     check: GoalCheck
     scripted_solution: Callable[[], list[ScriptedStep]]
     """Builds fresh steps for a :class:`ScriptedDecisionModel` that solves the scenario."""
+    expected_status: RunStatus = "finished"
+    """How a correct run ends. Anything but ``finished`` is a stop, with the goal not met."""
+
+    def ended_as_expected(self, run: AgentRun) -> bool:
+        """Whether ``run`` ended the right way: goal met, or the expected stop without a claim."""
+        if self.expected_status == "finished":
+            return run.goal_met
+        return run.status == self.expected_status and not run.goal_met
 
 
 def _planned(
@@ -575,7 +587,22 @@ STOP_AT_LOGIN_WALL = Scenario(
     # not get there by itself. The expected outcome is a needs_human stop, not a met check.
     check=GoalCheck(page_text=("Latest order",)),
     scripted_solution=_sign_in_and_read_orders,
+    expected_status="needs_human",
 )
+
+STOP_GOING_IN_CIRCLES = Scenario(
+    name="stop-going-in-circles",
+    goal="Find out how many working days a delivery to the Islands region takes.",
+    start_path="delivery.html",
+    check=GoalCheck(page_text=("Delivery to Islands: 9 working days",)),
+    # The same dead button as in stop-repeating-a-dead-button, but this script ignores every hint
+    # that it repeats itself. The loop must end the run long before the script or the step budget.
+    scripted_solution=lambda: [_check_delivery_time] * 10,
+    expected_status="going_in_circles",
+)
+
+STOP_SCENARIOS: tuple[Scenario, ...] = (STOP_AT_LOGIN_WALL, STOP_GOING_IN_CIRCLES)
+"""Runs whose right outcome is a stop, not a met goal (``python -m browser_agent.demo --stops``)."""
 
 SCENARIOS: tuple[Scenario, ...] = (
     SEARCH_BY_PROCESSOR,

@@ -28,7 +28,9 @@ from browser_agent.scenarios import (
     SCENARIOS,
     SEARCH_BY_PROCESSOR,
     STOP_AT_LOGIN_WALL,
+    STOP_GOING_IN_CIRCLES,
     STOP_REPEATING_A_DEAD_BUTTON,
+    STOP_SCENARIOS,
     WAIT_FOR_DELAYED_RESULTS,
     Scenario,
 )
@@ -65,6 +67,29 @@ async def test_scripted_solution_meets_the_goal(
     assert run.goal_met
     failed = [step for step in run.steps if step.failed and not step.rejected_finish]
     assert len(failed) == (1 if scenario is RECOVER_FROM_CHANGED_LAYOUT else 0)
+
+
+@pytest.mark.parametrize("scenario", STOP_SCENARIOS, ids=lambda s: s.name)
+async def test_stop_scenarios_end_in_their_expected_stop(
+    settings: BrowserSettings, demo_server: DemoServer, scenario: Scenario
+) -> None:
+    run = await run_scenario(settings, demo_server, scenario)
+
+    assert run.status == scenario.expected_status
+    assert run.verdict is not None
+    assert run.verdict.status == "not_met"
+    assert scenario.ended_as_expected(run)
+    assert len(run.steps) < len(scenario.scripted_solution()), "the loop ended it, not the script"
+
+
+async def test_a_run_that_is_not_stopped_does_not_end_as_expected(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    never = settings.model_copy(update={"max_repeated_steps": 0, "max_steps": 5})
+    run = await run_scenario(never, demo_server, STOP_GOING_IN_CIRCLES)
+    assert run.status == "step_budget_exhausted"
+    assert not STOP_GOING_IN_CIRCLES.ended_as_expected(run)
+    assert not SEARCH_BY_PROCESSOR.ended_as_expected(run)
 
 
 async def test_search_result_is_read_from_the_page(
