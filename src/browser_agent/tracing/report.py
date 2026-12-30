@@ -74,6 +74,9 @@ def render_report(trace: RunTrace, folder: Path) -> str:
             ),
             f"<ol>{steps}</ol>",
         ]
+    if trace.start_notes:
+        notes = "".join(_tag("li", note) for note in trace.start_notes)
+        body += [_tag("h2", "Opening the start page"), f"<ul>{notes}</ul>"]
     body.append(_tag("h2", "Steps"))
     if not trace.steps:
         body.append(_tag("p", "No step was recorded.", "note"))

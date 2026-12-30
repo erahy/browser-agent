@@ -108,3 +108,16 @@ opened, but not its text, and left it to guess from the page that a link had led
 
 The scenario `get-past-a-dead-link-and-a-dialog` needs both lines: its scripted solution raises when either is
 missing. How a real model uses them is unmeasured.
+
+## Addendum (2026-12-30): the start page
+
+The start page is opened by the loop, not by an action, so it has no change report, and a run on a missing page
+began as if nothing had happened. The loop now writes the same lines (HTTP error, dialogs, page errors) to
+`AgentRun.start_notes`.
+
+- They stand before the first step in every prompt, also when earlier steps are omitted: a dialog's text can
+  matter late in a run, and nothing else in the context repeats it.
+- An HTTP error is also added to `AgentRun.warnings`, because a wrong `--start-url` is usually the person's
+  mistake. The run still goes on, for the reason above: an error page can lead to what the goal needs.
+- `start_notes` is an optional field of `run.json`, so `format_version` stays 3. A crashed or interrupted run
+  now keeps its warnings and start notes too; before, its trace dropped the warnings.

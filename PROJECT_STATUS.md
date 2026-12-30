@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-29 (session 27)
+Last updated: 2026-12-30 (session 28)
 
 ## Objective
 
@@ -267,9 +267,15 @@ or a key.
   then a form whose `alert` holds the code to enter. The demo prints both. 11 new test cases, 3 of them in
   Chromium; ADR 0002 addendum.
 
+- 2026-12-30 (session 28): the start page is reported like an action. An HTTP error, dialogs and page errors met
+  while it opens are in `AgentRun.start_notes`, in every prompt before the first step, in `run.json` (optional
+  field, format 3) and in the trace report; an HTTP error is also a run warning, so `run` prints it. A crashed
+  or interrupted run's trace now keeps its warnings. 6 new test cases, 5 of them in Chromium; ADR 0002 addendum.
+
 ## Known bugs and limitations
 
-- An HTTP error or a dialog on the start page is not reported to the model: only actions have a change report.
+- Start notes cover the page as it opened; a dialog that a timer opens before the first action, but after the
+  first observation, is reported nowhere but in `session.events`. Page errors there can be noise for the model.
 - A `confirm` is always dismissed, so a goal that needs one accepted cannot be reached.
 
 - Circles: a page whose text changes on every load never counts as the same, content past the observation
@@ -345,6 +351,9 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-30 (session 28): `pytest` 494 passed, run as eight parallel parts; ruff, ruff format, mypy (35 source
+files) clean. No live model run.
 
 2026-12-29 (session 27): `pytest` 488 passed (real headless Chromium included, run in parallel parts),
 `ruff check`, `ruff format --check`, `mypy src` (strict, 35 source files) clean; `python -m
@@ -505,12 +514,10 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-29 either. The previous fallback, the scenario with a
-dead link and a dialog, is done. Without Docker, take this instead: tell the model about an HTTP error and
-about dialogs on the start page. `BrowserSession.navigate` returns the status and `session.events` holds the
-dialogs, but `_Run.execute` drops both, so `run --start-url` on a missing page starts as if nothing had
-happened. Pass them to the first decision through the context and the prompt, add an HTTP error to
-`AgentRun.warnings`, and test with a missing start page and with `demo_site/alert.html`.)
+(Carried over: Docker Desktop was not running on 2026-12-30 either. The previous fallback, errors and dialogs on
+the start page, is done. Without Docker, take this instead: release preparation as in agent-orchestrator. Go
+through the definition of done point by point, write `CHANGELOG.md`, and put a quick start (install, demo,
+`trace`) at the top of the README, moving the long "What exists today" list to `docs/`. No tag.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and

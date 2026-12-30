@@ -70,6 +70,8 @@ appears after a delay. Recovery strategies beyond "tell the model what failed" a
     target now holds the filled text, selected option or checked state, scroll movement, new
     dialogs. An HTTP error page is named as one, and the text of a dialog is quoted (up to 300
     characters), because the page does not show it. It states facts; judging the goal is a later step.
+    The same lines about the start page, which no action opened, are in `AgentRun.start_notes` and in
+    every prompt; an HTTP error there is also a warning of the run.
   - `wait` is for content that a page renders after a delay:
     `{"kind": "wait", "text": "results", "timeout_ms": 3000}` returns as soon as the visible page
     text contains `text` (case and whitespace ignored), and is a failed result of kind

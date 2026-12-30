@@ -197,6 +197,11 @@ class DecisionContext(BaseModel):
     goal: str
     observation: PageObservation
     history: tuple[StepRecord, ...] = ()
+    start_notes: tuple[str, ...] = Field(
+        default=(),
+        description="What happened while the start page opened: an HTTP error, dialogs, page "
+        "errors. In the words of a change report; empty when nothing did.",
+    )
     handoffs: tuple[HumanHandoff, ...] = Field(
         default=(), description="Times a person dealt with a page during the run so far."
     )

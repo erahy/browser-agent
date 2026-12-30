@@ -2,7 +2,9 @@
 
 One run:
 
-1. Optionally load ``start_url``, then observe the page.
+1. Optionally load ``start_url``, then observe the page. An HTTP error, a dialog or a page error met
+   on the way is kept in :attr:`AgentRun.start_notes` and shown to the model with every decision; an
+   HTTP error is also a warning of the run. Neither ends it: the goal may still be in reach.
 2. If the page shows a CAPTCHA or a login form, stop with ``needs_human`` before asking the
    model anything (see :func:`human_handoff_reason`). The check runs on the start page and after
    every step, before the step budget and the failure limit are looked at, so a run that reaches
@@ -53,6 +55,7 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from browser_agent.actions.executor import ActionExecutor
+from browser_agent.actions.verify import describe_error_page, describe_events, describe_status
 from browser_agent.agent.repeats import RepeatTracker
 from browser_agent.browser.session import BrowserSession
 from browser_agent.decision.base import DecisionModel
@@ -147,6 +150,11 @@ class AgentRun(BaseModel):
         description="Things that weaken the result without changing it, e.g. a goal check whose "
         "page criteria already held on the start page.",
     )
+    start_notes: tuple[str, ...] = Field(
+        default=(),
+        description="What the model was told about opening the start page: an HTTP error, dialogs, "
+        "page errors.",
+    )
     handoffs: tuple[HumanHandoff, ...] = Field(
         default=(), description="Times the run waited for a person, in order."
     )
@@ -222,6 +230,8 @@ class BrowserAgent:
                 error,
                 doing=state.doing,
                 plan=state.plan,
+                warnings=tuple(state.warnings),
+                start_notes=state.start_notes,
                 handoffs=tuple(state.handoffs),
                 duration_ms=state.elapsed_ms(),
             )
@@ -255,6 +265,7 @@ class _Run:
         self.repeats = RepeatTracker()
         self.last_rejected: StepRecord | None = None
         self.warnings: list[str] = []
+        self.start_notes: tuple[str, ...] = ()
         self.handoffs: list[HumanHandoff] = []
         self.started = time.perf_counter()
         self.doing = "opening the start page"
@@ -264,11 +275,8 @@ class _Run:
         return round((time.perf_counter() - self.started) * 1000)
 
     async def execute(self, start_url: str | None) -> AgentRun:
-        session = self.agent._session
         try:
-            if start_url is not None:
-                await session.navigate(start_url)
-            observation = await observe_page(session.page)
+            observation = await self.open_start_page(start_url)
         except BrowserAgentError as error:
             return self.finish("browser_error", f"could not open the start page: {error}")
 
@@ -289,6 +297,7 @@ class _Run:
                 goal=self.goal,
                 observation=observation,
                 history=tuple(self.steps),
+                start_notes=self.start_notes,
                 handoffs=tuple(self.handoffs),
                 plan=self.plan,
                 step=index,
@@ -367,6 +376,23 @@ class _Run:
             f"no answer within {self.max_steps} steps",
             url=observation.url,
         )
+
+    async def open_start_page(self, start_url: str | None) -> PageObservation:
+        """Load ``start_url``, if any, and observe the page, noting what the model must know."""
+        session = self.agent._session
+        if start_url is None:
+            return await observe_page(session.page)
+        events_before = len(session.events)
+        loaded = await session.navigate(start_url)
+        notes: list[str] = []
+        if loaded.status is not None and loaded.is_http_error:
+            notes.append(describe_error_page(loaded.status))
+            warning = f"the start page answered with HTTP error {describe_status(loaded.status)}"
+            logger.warning("%s", warning)
+            self.warnings.append(warning)
+        observation = await observe_page(session.page)
+        self.start_notes = (*notes, *describe_events(session.events[events_before:]))
+        return observation
 
     async def hand_off(
         self, reason: str, observation: PageObservation
@@ -577,5 +603,6 @@ class _Run:
             duration_ms=self.elapsed_ms(),
             verdict=verdict,
             warnings=tuple(self.warnings),
+            start_notes=self.start_notes,
             handoffs=tuple(self.handoffs),
         )

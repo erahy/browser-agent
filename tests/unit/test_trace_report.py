@@ -125,6 +125,7 @@ def test_report_shows_the_run_from_goal_to_verdict(tmp_path: Path) -> None:
             ),
         ),
         warnings=("the start page already meets the check",),
+        start_notes=("Page error: boom on load",),
         handoffs=(
             HumanHandoff(
                 after_step=2,
@@ -156,6 +157,7 @@ def test_report_shows_the_run_from_goal_to_verdict(tmp_path: Path) -> None:
         "met",
         "answer mentions '2'",
         "the start page already meets the check",
+        "Page error: boom on load",
         "a login form is shown",
         "resumed",
     ):
@@ -196,6 +198,7 @@ def test_text_from_pages_and_models_never_becomes_markup(tmp_path: Path) -> None
             criteria=(CriterionResult(criterion=HOSTILE, status="failed", detail=HOSTILE),),
         ),
         warnings=(HOSTILE,),
+        start_notes=(HOSTILE,),
         handoffs=(
             HumanHandoff(after_step=0, reason=HOSTILE, url=HOSTILE, outcome="stopped", waited_ms=1),
         ),
@@ -251,7 +254,7 @@ def test_a_crashed_run_shows_where_it_stopped(tmp_path: Path) -> None:
 def test_an_older_trace_without_the_optional_fields_still_renders(tmp_path: Path) -> None:
     document = json.loads(run_trace(steps=(click_step(),)).model_dump_json())
     document["format_version"] = 1
-    for name in ("plan", "warnings", "handoffs", "final_screenshot_error"):
+    for name in ("plan", "warnings", "start_notes", "handoffs", "final_screenshot_error"):
         del document[name]
     (tmp_path / RUN_FILE).write_text(json.dumps(document), encoding="utf-8")
 

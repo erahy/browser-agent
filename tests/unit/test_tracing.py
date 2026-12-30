@@ -327,10 +327,14 @@ async def test_a_crashed_run_is_written_with_its_steps(tmp_path: Path) -> None:
         doing="performing step 2 (act fill)",
         plan=None,
         duration_ms=7,
+        warnings=("checked too early",),
+        start_notes=("Page error: boom on load",),
     )
 
     trace = written(recorder)
     assert trace.status == "crashed"
+    assert trace.warnings == ("checked too early",)
+    assert trace.start_notes == ("Page error: boom on load",)
     assert trace.reason == (
         "crashed while performing step 2 (act fill): RuntimeError: Locator.fill: Protocol error"
     )

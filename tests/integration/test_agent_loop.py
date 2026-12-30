@@ -226,6 +226,70 @@ async def test_unreachable_start_page_is_a_browser_error(settings: BrowserSettin
     assert model.calls == []
 
 
+async def test_a_missing_start_page_is_named_to_the_model_and_warned_about(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    run, model = await run_goal(
+        settings,
+        demo_server,
+        [lambda ctx: FinishDecision(answer="the page does not exist")],
+        page="no-such-page.html",
+    )
+
+    (note,) = model.calls[0].start_notes
+    assert "HTTP error 404 (" in note
+    assert "this is an error page" in note
+    assert run.status == "finished", "an error page can still be worked with"
+    assert run.start_notes == (note,)
+    (warning,) = run.warnings
+    assert warning.startswith("the start page answered with HTTP error 404")
+
+
+async def test_a_dialog_on_the_start_page_is_quoted_with_every_decision(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    run, model = await run_goal(
+        settings,
+        demo_server,
+        [
+            click("Delete saved search"),
+            lambda ctx: FinishDecision(answer="the searches were updated"),
+        ],
+        page="alert.html",
+    )
+
+    welcome = (
+        "Dialog (alert) opened and was dismissed; it said "
+        "'Welcome back! Your saved searches were updated.'"
+    )
+    assert [context.start_notes for context in model.calls] == [(welcome,), (welcome,)]
+    assert not any("Welcome back" in change for change in run.steps[0].changes)
+    assert run.warnings == (), "a dialog does not weaken the result"
+
+
+async def test_an_ordinary_start_page_leaves_no_notes(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    run, model = await run_goal(
+        settings, demo_server, [lambda ctx: FinishDecision(answer="nothing to do")]
+    )
+
+    assert model.calls[0].start_notes == ()
+    assert (run.start_notes, run.warnings) == ((), ())
+
+
+async def test_events_of_an_earlier_run_in_the_session_are_not_start_notes(
+    settings: BrowserSettings, demo_server: DemoServer
+) -> None:
+    model = ScriptedDecisionModel([lambda ctx: FinishDecision(answer="done")] * 2)
+    async with BrowserSession(settings) as session:
+        agent = BrowserAgent(session, model)
+        await agent.run("Read the page", start_url=demo_server.url("alert.html"))
+        second = await agent.run("Read the page", start_url=demo_server.url("search.html"))
+
+    assert second.start_notes == ()
+
+
 async def test_empty_goal_is_rejected(settings: BrowserSettings) -> None:
     async with BrowserSession(settings) as session:
         with pytest.raises(ValueError, match="goal"):

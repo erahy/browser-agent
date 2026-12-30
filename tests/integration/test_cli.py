@@ -144,6 +144,26 @@ def test_a_finished_run_prints_the_unverified_claim_and_writes_a_trace(
     assert trace.verdict is None
 
 
+def test_a_missing_start_page_is_in_the_prompt_the_warnings_and_the_trace(
+    model_server: ModelServer, demo_server: DemoServer, tmp_path: Path
+) -> None:
+    model_server.replies = [
+        lambda prompt: {"kind": "ask_human", "reason": "the start page does not exist"}
+    ]
+    url = demo_server.url("no-such-page.html")
+
+    done = run_command(
+        model_server, tmp_path, "Find Ryzen laptops", "--start-url", url, "--trace-dir", "out"
+    )
+
+    (prompt,) = model_server.prompts
+    assert "When the start page opened:\n- The server answered with HTTP error 404" in prompt
+    assert "Warning: the start page answered with HTTP error 404" in done.stdout
+    (folder,) = (tmp_path / "out").iterdir()
+    trace = RunTrace.model_validate_json((folder / "run.json").read_text(encoding="utf-8"))
+    assert len(trace.start_notes) == len(trace.warnings) == 1
+
+
 def test_a_claim_that_fails_the_check_goes_back_to_the_model_until_it_holds(
     model_server: ModelServer, demo_server: DemoServer, tmp_path: Path
 ) -> None:

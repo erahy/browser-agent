@@ -322,6 +322,16 @@ class TestRendering:
         assert "Steps so far:\n(A person took over here" in text
         assert "(none)" not in text.split("Current page:")[0]
 
+    def test_start_page_notes_come_first_and_survive_omitted_steps(self) -> None:
+        notes = ("Dialog (alert) opened and was dismissed; it said 'code K7'",)
+        first = render_context(context(start_notes=notes, handoffs=(handoff(after_step=0),)))
+        assert f"Steps so far:\nWhen the start page opened:\n- {notes[0]}\n(A person took" in first
+        assert "(none)" not in first.split("Current page:")[0]
+
+        history = tuple(StepRecord(index=i, error=f"error {i}", url=URL) for i in range(1, 4))
+        later = render_context(context(start_notes=notes, history=history, step=4), history_steps=1)
+        assert f"- {notes[0]}\n(2 earlier step(s) omitted)\n3. invalid answer" in later
+
     @pytest.mark.parametrize("outcome", ["still_blocked", "stopped"])
     def test_only_completed_hand_offs_are_shown(self, outcome: str) -> None:
         text = render_context(context(handoffs=(handoff(after_step=0, outcome=outcome),)))

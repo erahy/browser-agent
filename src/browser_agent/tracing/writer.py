@@ -94,6 +94,10 @@ class RunTrace(BaseModel):
     warnings: tuple[str, ...] = Field(
         default=(), description="The run's warnings; absent from traces written before them."
     )
+    start_notes: tuple[str, ...] = Field(
+        default=(),
+        description="What happened while the start page opened; absent from older traces.",
+    )
     handoffs: tuple[HumanHandoff, ...] = Field(
         default=(),
         description="Times the run waited for a person; absent from traces written before them.",
@@ -194,6 +198,7 @@ class RunTraceRecorder:
             verdict=run.verdict,
             plan=run.plan,
             warnings=run.warnings,
+            start_notes=run.start_notes,
             handoffs=run.handoffs,
             final_screenshot=name,
             final_screenshot_error=error,
@@ -208,6 +213,8 @@ class RunTraceRecorder:
         doing: str,
         plan: Plan | None,
         duration_ms: int,
+        warnings: tuple[str, ...] = (),
+        start_notes: tuple[str, ...] = (),
         handoffs: tuple[HumanHandoff, ...] = (),
     ) -> None:
         """Write ``run.json`` for a run that ``error`` stopped while it was ``doing`` something.
@@ -237,6 +244,8 @@ class RunTraceRecorder:
                     duration_ms=duration_ms,
                     verdict=None,
                     plan=plan,
+                    warnings=warnings,
+                    start_notes=start_notes,
                     handoffs=handoffs,
                     final_screenshot=screenshot,
                     final_screenshot_error=screenshot_error,

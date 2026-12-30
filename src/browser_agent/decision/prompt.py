@@ -11,6 +11,9 @@ feedback of each unmet criterion: what went wrong, never the expected value.
 When the last step only repeated an earlier one, the context says so and asks for something else.
 
 When a person dealt with a sign-in or a CAPTCHA, the steps say so at the point where it happened.
+
+An HTTP error or a dialog met while the start page opened stands before the first step. It stays
+there when earlier steps are omitted, because nothing else in the context repeats it.
 """
 
 import json
@@ -133,10 +136,17 @@ def render_handoff(handoff: HumanHandoff) -> str:
 
 
 def render_history(context: DecisionContext, *, history_steps: int) -> list[str]:
-    """The latest steps, with every completed hand-off (also of omitted steps) in its place."""
+    """The start page's notes, then the latest steps with every completed hand-off in its place.
+
+    Hand-offs of omitted steps are kept too.
+    """
     omitted = max(0, len(context.history) - max(0, history_steps))
     resumed = [handoff for handoff in context.handoffs if handoff.outcome == "resumed"]
-    lines = [f"({omitted} earlier step(s) omitted)"] if omitted else []
+    lines = [f"- {note}" for note in context.start_notes]
+    if lines:
+        lines.insert(0, "When the start page opened:")
+    if omitted:
+        lines.append(f"({omitted} earlier step(s) omitted)")
     lines += [render_handoff(handoff) for handoff in resumed if handoff.after_step <= omitted]
     for position, step in enumerate(context.history[omitted:], start=omitted + 1):
         lines.append(render_step(step))

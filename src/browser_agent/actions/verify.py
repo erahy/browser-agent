@@ -1,5 +1,6 @@
 """Compare the observations taken before and after an action. Facts only, no goal judgement."""
 
+from collections.abc import Iterable
 from http import HTTPStatus
 
 from browser_agent.actions.models import (
@@ -13,6 +14,7 @@ from browser_agent.actions.models import (
     UncheckAction,
     WaitAction,
 )
+from browser_agent.browser.events import BrowserEvent, DialogEvent
 from browser_agent.observation.models import InteractiveElement, PageObservation
 
 # observe.js collapses whitespace and cuts values at this many characters.
@@ -35,10 +37,7 @@ def verify_action(
     if new_document and result.tab != "closed":
         changes.append("A new document was loaded (element ids restarted)")
     if result.http_status is not None and result.http_status >= 400:
-        changes.append(
-            f"The server answered with HTTP error {_describe_status(result.http_status)}; "
-            "this is an error page, not the page that was asked for"
-        )
+        changes.append(describe_error_page(result.http_status))
     if before.url != after.url:
         changes.append(f"URL changed from {before.url} to {after.url}")
     if before.title != after.title:
@@ -98,13 +97,7 @@ def verify_action(
             changes.append(
                 f"Waited {result.wait.waited_ms} ms until the page showed {action.text!r}"
             )
-    for dialog in result.dialogs:
-        changes.append(
-            f"Dialog ({dialog.dialog_type}) opened and was {dialog.response}; "
-            + _describe_dialog_text(dialog.message)
-        )
-    for error in result.page_errors:
-        changes.append(f"Page error: {error.message}")
+    changes += describe_events((*result.dialogs, *result.page_errors))
 
     return ActionVerification(
         action_succeeded=result.success,
@@ -126,7 +119,26 @@ def verify_action(
     )
 
 
-def _describe_status(status: int) -> str:
+def describe_error_page(status: int) -> str:
+    """The line that tells the model a loaded document is an HTTP error page."""
+    return (
+        f"The server answered with HTTP error {describe_status(status)}; "
+        "this is an error page, not the page that was asked for"
+    )
+
+
+def describe_events(events: Iterable[BrowserEvent]) -> list[str]:
+    """One line per dialog or page error, with the text of a dialog quoted and cut."""
+    return [
+        f"Dialog ({event.dialog_type}) opened and was {event.response}; "
+        + _describe_dialog_text(event.message)
+        if isinstance(event, DialogEvent)
+        else f"Page error: {event.message}"
+        for event in events
+    ]
+
+
+def describe_status(status: int) -> str:
     try:
         return f"{status} ({HTTPStatus(status).phrase})"
     except ValueError:
