@@ -6,6 +6,7 @@ The decision models are ScriptedDecisionModel (deterministic replay, not an LLM)
 import asyncio
 import io
 import json
+import re
 import signal
 import sys
 from pathlib import Path
@@ -176,6 +177,20 @@ async def test_a_login_wall_stop_is_in_run_json(
     assert png_files(run.trace_dir) == [FINAL_SCREENSHOT, "step-001.png"]
 
 
+def readme_block(first_line: str) -> str:
+    """The README's ``text`` block that starts with ``first_line``, normalized."""
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+    [block] = re.findall(rf"^```text\n({re.escape(first_line)}.*?)^```$", readme, re.M | re.S)
+    return without_run_details(block)
+
+
+def without_run_details(output: str) -> str:
+    """Demo output without what differs between runs: the port and where the traces are."""
+    output = re.sub(r"http://127\.0\.0\.1:\d+", "http://SITE", output)
+    output = re.sub(r"^(Traces:    ).+$", r"\1FOLDER", output, flags=re.M)
+    return re.sub(r"^(  trace:   ).+[\\/]\d{8}T\d{6}Z-", r"\1FOLDER/", output, flags=re.M)
+
+
 def test_demo_runs_every_scenario_and_reports_where_traces_are(
     demo_server: DemoServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -203,6 +218,7 @@ def test_demo_runs_every_scenario_and_reports_where_traces_are(
     assert f"[6/{len(SCENARIOS)}] fix-shipping-form-error" in output
     assert "  failed step 2: element_not_found: " in output
     assert "  repeated step 2: same action on the same page as step 1" in output
+    assert without_run_details(output) == readme_block("Scripted demo: each scenario is solved")
 
 
 def test_demo_stops_compares_each_run_with_its_expected_stop(
@@ -218,6 +234,7 @@ def test_demo_stops_compares_each_run_with_its_expected_stop(
     assert "  stopped: as expected (going_in_circles)" in output
     assert "  reason:  3 steps in a row did the same thing" in output
     assert output.endswith("2 of 2 runs stopped as expected.\n")
+    assert without_run_details(output).endswith(readme_block("[1/2] stop-at-login-wall"))
     assert "goal checks met" not in output
     assert len([path for path in tmp_path.iterdir() if path.is_dir()]) == 2
 

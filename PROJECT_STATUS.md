@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-30 (session 28)
+Last updated: 2026-12-30 (session 29)
 
 ## Objective
 
@@ -36,8 +36,8 @@ src/browser_agent/
                     verify_goal -> GoalVerdict (met / not_met / unverifiable, per criterion)
   tracing/          TraceWriter: per-run folder <UTC start>-<goal slug>, step-NNN.png after
                     every recorded step, final.png, run.json (RunTrace / TracedStep)
-  scenarios.py      9 demo scenarios (goal, start page, GoalCheck, scripted solution), plus
-                    STOP_AT_LOGIN_WALL (test-only, not in SCENARIOS)
+  scenarios.py      10 demo scenarios (goal, start page, GoalCheck, scripted solution), plus
+                    STOP_SCENARIOS, two runs that must end in a stop (demo --stops)
   demo.py           python -m browser_agent.demo [--model scripted|openai_compat]: all
                     scenarios, traced, exit 0/1 (2 = model server not usable)
 demo_site/          static laptop shop: catalog, 6 detail pages, search, delayed-results search,
@@ -83,7 +83,7 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; `trace FOLDER` writes a self-contained HTML report, ADR 0016) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
 | 13 | Reproducible demo scenarios | Done (10 scenarios with checks and scripted solutions, six with a recovery: rejected finish, late content, form validation error, changed layout, repeated dead button, dead link and dialog; one across new tabs; `python -m browser_agent.demo`; `--stops` runs the two scenarios that must end in a stop) |
-| 14 | Documentation and deployment | Partial (README, ADRs 0001-0017, CI on GitHub Actions; no Docker) |
+| 14 | Documentation and deployment | Partial (README with a quick start, `docs/features.md`, `CHANGELOG.md`, documentation tests, ADRs 0001-0017, CI on GitHub Actions; no Docker, no release) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; shown by `demo --stops`) |
 
 Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
@@ -232,7 +232,6 @@ or a key.
 ## Remaining tasks
 
 - A live run of the scenarios with a real model (Ollama not installed here, no API key).
-- Recovery strategies.
 - Docker setup.
 
 - 2026-12-23 (session 23): trace report. `python -m browser_agent trace FOLDER` writes one
@@ -271,6 +270,27 @@ or a key.
   while it opens are in `AgentRun.start_notes`, in every prompt before the first step, in `run.json` (optional
   field, format 3) and in the trace report; an HTTP error is also a run warning, so `run` prints it. A crashed
   or interrupted run's trace now keeps its warnings. 6 new test cases, 5 of them in Chromium; ADR 0002 addendum.
+
+- 2026-12-30 (session 29): release preparation, no tag. The README starts with what the agent does, what is not
+  proven and a quick start; the long feature list moved to `docs/features.md`. `CHANGELOG.md` (what works, unverified,
+  known limits). New tests: `.env.example` and the README's model server table against the settings, links and
+  sections of three documents, the version, the three complete README examples run in Chromium, and both demo output
+  blocks compared with a real run (ports and trace folders aside; they matched as they were). 10 new test cases.
+
+## Definition of done, checked on 2026-12-30
+
+| # | Point | State |
+|---|---|---|
+| 1 | Working end-to-end implementation | Met with scripted decisions and a scripted HTTP server in real Chromium; **open** for a real model |
+| 2 | Documented architecture | Partly: ADRs 0001-0017, `docs/features.md`; **open**: no overview with a diagram of the loop |
+| 3 | Reproducible setup | Partly: README; **open**: no Docker image. Dependency ranges, no lock file |
+| 4 | Automated tests of critical functions | Met (see Test status) |
+| 5 | Error handling and logging | Met (typed errors, failures as data, text logs, traces of crashed runs); no JSON logs |
+| 6 | Runnable demonstration | Met (10 goals and 2 stops, output compared with the README) |
+| 7 | Limits and trade-offs documented | Met (`CHANGELOG.md`, this file, ADRs) |
+| 8 | Complete README with examples | Met; the complete Python examples are run by a test |
+| 9 | No placeholders for advertised functions | Met (no TODO, stub or fake provider in `src`) |
+| 10 | Stable versioned release | **Open**: version 0.1.0, no tag (needs the owner's sign-off); no LICENSE file (the owner's choice) |
 
 ## Known bugs and limitations
 
@@ -340,8 +360,7 @@ or a key.
 - `run` without an `--expect-*` option still exits 0 when "the model said it is done". An expectation
   that already holds on the start page proves nothing; the command now warns about it but still exits 0
   when the check is met. The warning looks only at the start page: a page criterion that becomes true
-  on an unrelated page is not detected. `needs_human` ends the run; there is no way to sign in by hand
-  and continue.
+  on an unrelated page is not detected. Without `--headed` at a terminal, `needs_human` ends the run.
 - The login-wall stop is a visible password field in the main frame, nothing more. It also stops
   at sign-up and change-password forms and at header sign-in boxes (on a site with one on every
   page, every run stops on its first page; there is no opt-out). It misses username-first steps
@@ -351,6 +370,9 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2026-12-30 (session 29): `pytest` 504 passed, run as eight parallel parts; ruff, ruff format, mypy (35 source
+files) clean. No live model run.
 
 2026-12-30 (session 28): `pytest` 494 passed, run as eight parallel parts; ruff, ruff format, mypy (35 source
 files) clean. No live model run.
@@ -514,10 +536,10 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-30 either. The previous fallback, errors and dialogs on
-the start page, is done. Without Docker, take this instead: release preparation as in agent-orchestrator. Go
-through the definition of done point by point, write `CHANGELOG.md`, and put a quick start (install, demo,
-`trace`) at the top of the README, moving the long "What exists today" list to `docs/`. No tag.)
+(Carried over: Docker Desktop was not running on 2026-12-30 either. The previous fallback, release preparation, is
+done. Without Docker, take this instead: `docs/architecture.md` with a diagram of the loop (observe, decide, act,
+verify, and every way a run ends) and a table of modules compared with the imports by a test, as in rag-system. It is
+the open part of point 2 in the definition of done.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and
