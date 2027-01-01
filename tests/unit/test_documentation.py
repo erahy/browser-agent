@@ -58,7 +58,9 @@ def without_code(text: str) -> str:
     return re.sub(r"^```.*?^```$", "", text, flags=re.DOTALL | re.MULTILINE)
 
 
-@pytest.mark.parametrize("name", ["README.md", "CHANGELOG.md", "docs/features.md"])
+@pytest.mark.parametrize(
+    "name", ["README.md", "CHANGELOG.md", "docs/architecture.md", "docs/features.md"]
+)
 def test_links_to_files_and_sections_exist(name: str) -> None:
     targets = re.findall(r"\]\(([^)]+)\)", without_code(read(name)))
     assert targets

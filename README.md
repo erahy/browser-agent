@@ -33,8 +33,9 @@ python -m venv .venv
 ```
 
 [Demo and traces](#demo-and-traces) shows the output and what goes wrong in it on purpose. From there:
-[a goal of your own on a real model](#using-a-real-model), [the runs that must stop](#runs-that-must-stop), or
-[what each part does](docs/features.md).
+[how the loop works and every way it ends](docs/architecture.md), [a goal of your own on a real
+model](#using-a-real-model), [the runs that must stop](#runs-that-must-stop), or [what each part
+does](docs/features.md).
 
 ## Setup
 
@@ -522,6 +523,7 @@ src/browser_agent/
 demo_site/             static demo shop
 tests/unit/            no browser
 tests/integration/     real headless Chromium (marker: browser)
+docs/architecture.md   the loop as a diagram, how runs end, modules and what they use
 docs/features.md       what each part does, in detail
 docs/adr/              architecture decisions
 ```

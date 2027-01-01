@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2026-12-30 (session 29)
+Last updated: 2027-01-01 (session 30)
 
 ## Objective
 
@@ -83,7 +83,7 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; `trace FOLDER` writes a self-contained HTML report, ADR 0016) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
 | 13 | Reproducible demo scenarios | Done (10 scenarios with checks and scripted solutions, six with a recovery: rejected finish, late content, form validation error, changed layout, repeated dead button, dead link and dialog; one across new tabs; `python -m browser_agent.demo`; `--stops` runs the two scenarios that must end in a stop) |
-| 14 | Documentation and deployment | Partial (README with a quick start, `docs/features.md`, `CHANGELOG.md`, documentation tests, ADRs 0001-0017, CI on GitHub Actions; no Docker, no release) |
+| 14 | Documentation and deployment | Partial (README with a quick start, `docs/architecture.md`, `docs/features.md`, `CHANGELOG.md`, documentation tests, ADRs 0001-0017, CI on GitHub Actions; no Docker, no release) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; shown by `demo --stops`) |
 
 Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
@@ -277,12 +277,18 @@ or a key.
   sections of three documents, the version, the three complete README examples run in Chromium, and both demo output
   blocks compared with a real run (ports and trace folders aside; they matched as they were). 10 new test cases.
 
-## Definition of done, checked on 2026-12-30
+- 2027-01-01 (session 30): `docs/architecture.md`: the loop as a diagram with every way a run ends, a table of those
+  statuses, and the modules with what they use. `tests/unit/test_architecture.py` (4 test cases) compares the diagram and
+  the table with `RunStatus`, the module table with the imports, checks that only `agent`'s use of `tracing` would close a
+  cycle, and that only `browser`, `observation` and `actions` (and one type in `config`) use Playwright. Linked from the
+  README. No change in `src`.
+
+## Definition of done, checked on 2026-12-30, updated 2027-01-01
 
 | # | Point | State |
 |---|---|---|
 | 1 | Working end-to-end implementation | Met with scripted decisions and a scripted HTTP server in real Chromium; **open** for a real model |
-| 2 | Documented architecture | Partly: ADRs 0001-0017, `docs/features.md`; **open**: no overview with a diagram of the loop |
+| 2 | Documented architecture | Met (`docs/architecture.md`, checked against the code by a test, `docs/features.md`, ADRs 0001-0017) |
 | 3 | Reproducible setup | Partly: README; **open**: no Docker image. Dependency ranges, no lock file |
 | 4 | Automated tests of critical functions | Met (see Test status) |
 | 5 | Error handling and logging | Met (typed errors, failures as data, text logs, traces of crashed runs); no JSON logs |
@@ -370,6 +376,9 @@ or a key.
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
 ## Test status
+
+2027-01-01 (session 30): `pytest` 509 passed, run as five parallel parts; ruff, ruff format, mypy (35 source
+files) clean. No live model run.
 
 2026-12-30 (session 29): `pytest` 504 passed, run as eight parallel parts; ruff, ruff format, mypy (35 source
 files) clean. No live model run.
@@ -536,10 +545,10 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2026-12-30 either. The previous fallback, release preparation, is
-done. Without Docker, take this instead: `docs/architecture.md` with a diagram of the loop (observe, decide, act,
-verify, and every way a run ends) and a table of modules compared with the imports by a test, as in rag-system. It is
-the open part of point 2 in the definition of done.)
+(Carried over: Docker Desktop was not running on 2027-01-01 either. The previous fallback, `docs/architecture.md`, is
+done. Without Docker, the one gap left that needs neither a model nor a container is a setup
+with pinned versions: the dependency ranges in `pyproject.toml` are open and nothing records which
+versions the suite passed with (definition of done, point 3). A constraints file that CI installs with would close it.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and
