@@ -23,6 +23,7 @@ against the local demo site, with scripted decisions.
 - **Demo**: ten goals that must be met and two runs that must stop, on a local site, with the same steps on every run.
 - **Traces**: `run.json` with a screenshot per step, also for crashed and interrupted runs, and an HTML report.
 - **Commands**: `run` for any goal and start page, and `trace`.
+- **Pinned versions**: `constraints.txt` holds the versions the checks last passed with, and CI installs them.
 
 ### Unverified
 

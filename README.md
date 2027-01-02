@@ -26,7 +26,7 @@ Needs Python 3.12 or newer, and no model server or key:
 git clone https://github.com/erahy/browser-agent
 cd browser-agent
 python -m venv .venv
-.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m pip install -e ".[dev]" -c constraints.txt
 .venv\Scripts\python -m playwright install chromium
 .venv\Scripts\python -m browser_agent.demo --trace-dir traces    # ten goals on a local demo shop
 .venv\Scripts\python -m browser_agent trace (Get-ChildItem traces)[0].FullName    # one run as an HTML report
@@ -44,9 +44,12 @@ included, on Ubuntu with 3.12 and 3.14).
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m pip install -e ".[dev]" -c constraints.txt
 .venv\Scripts\python -m playwright install chromium
 ```
+
+`constraints.txt` pins the versions the checks last passed with, and CI installs the same ones. Without
+`-c constraints.txt`, pip takes the newest versions that the ranges in `pyproject.toml` allow.
 
 `playwright install chromium` downloads Chromium and the headless shell from Playwright's CDN
 into `%LOCALAPPDATA%\ms-playwright` (`~/.cache/ms-playwright` on Linux). Copy `.env.example` to

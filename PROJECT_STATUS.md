@@ -1,6 +1,6 @@
 # Project Status: browser-agent
 
-Last updated: 2027-01-01 (session 30)
+Last updated: 2027-01-02 (session 31)
 
 ## Objective
 
@@ -83,7 +83,7 @@ Key design (see `docs/adr/0001-architecture-and-observation-model.md`):
 | 11 | Execution traces | Done (run.json + PNG per step via `trace_dir`, also for crashed and interrupted runs; `trace FOLDER` writes a self-contained HTML report, ADR 0016) |
 | 12 | Goal completion evaluation | Done (GoalCheck / verify_goal wired into BrowserAgent.run and, as `--expect-*`, into the `run` command) |
 | 13 | Reproducible demo scenarios | Done (10 scenarios with checks and scripted solutions, six with a recovery: rejected finish, late content, form validation error, changed layout, repeated dead button, dead link and dialog; one across new tabs; `python -m browser_agent.demo`; `--stops` runs the two scenarios that must end in a stop) |
-| 14 | Documentation and deployment | Partial (README with a quick start, `docs/architecture.md`, `docs/features.md`, `CHANGELOG.md`, documentation tests, ADRs 0001-0017, CI on GitHub Actions; no Docker, no release) |
+| 14 | Documentation and deployment | Partial (README with a quick start, `docs/architecture.md`, `docs/features.md`, `CHANGELOG.md`, documentation tests, ADRs 0001-0017, CI on GitHub Actions, `constraints.txt` with the versions it installs; no Docker, no release) |
 | - | Safety: login-wall stop | Done (loop-owned stop at a visible password field, ADR 0011; shown by `demo --stops`) |
 
 Delivery schedule position (2026-12-17): Week 3 (Advanced capabilities, Dec 17–23). Week 3's items
@@ -283,13 +283,20 @@ or a key.
   cycle, and that only `browser`, `observation` and `actions` (and one type in `config`) use Playwright. Linked from the
   README. No change in `src`.
 
-## Definition of done, checked on 2026-12-30, updated 2027-01-01
+- 2027-01-02 (session 31): `constraints.txt` with the exact version of every installed package, direct or not. CI and
+  the README install with it, and CI fails if a package is installed that the file does not pin. The versions are
+  those of the green CI runs of 2027-01-01 (the same on Python 3.12 and 3.14), then checked on Windows in a new
+  environment. `tests/unit/test_constraints.py` (3 test cases): every direct dependency has a pin within its range,
+  and no documented install leaves the file out. No change in `src`. Playwright
+  1.66.1 needs its own Chromium: run `playwright install chromium` again after updating.
+
+## Definition of done, checked on 2026-12-30, updated 2027-01-02
 
 | # | Point | State |
 |---|---|---|
 | 1 | Working end-to-end implementation | Met with scripted decisions and a scripted HTTP server in real Chromium; **open** for a real model |
 | 2 | Documented architecture | Met (`docs/architecture.md`, checked against the code by a test, `docs/features.md`, ADRs 0001-0017) |
-| 3 | Reproducible setup | Partly: README; **open**: no Docker image. Dependency ranges, no lock file |
+| 3 | Reproducible setup | Partly: README, pinned versions (`constraints.txt`); **open**: no Docker image |
 | 4 | Automated tests of critical functions | Met (see Test status) |
 | 5 | Error handling and logging | Met (typed errors, failures as data, text logs, traces of crashed runs); no JSON logs |
 | 6 | Runnable demonstration | Met (10 goals and 2 stops, output compared with the README) |
@@ -375,7 +382,13 @@ or a key.
   and HTTP authentication dialogs; there only the model's `ask_human` and the executor's refusal
   of password-like fields remain. The scenario is scripted; no real model has met the stop.
 
+- CI installs `constraints.txt` only, so a new release of a dependency that breaks something is noticed when the
+  file is refreshed, not before. The build backend (hatchling) is not pinned, and the pins carry no hashes.
+
 ## Test status
+
+2027-01-02 (session 31): `pytest` 512 passed, run as parallel
+parts; ruff, ruff format, mypy (35 source files) clean, all on the versions in `constraints.txt`. No live model run.
 
 2027-01-01 (session 30): `pytest` 509 passed, run as five parallel parts; ruff, ruff format, mypy (35 source
 files) clean. No live model run.
@@ -545,10 +558,9 @@ Playwright 1.65.3, Chromium build 1255, Python 3.14 on Windows 11.
 
 ## Exact next step
 
-(Carried over: Docker Desktop was not running on 2027-01-01 either. The previous fallback, `docs/architecture.md`, is
-done. Without Docker, the one gap left that needs neither a model nor a container is a setup
-with pinned versions: the dependency ranges in `pyproject.toml` are open and nothing records which
-versions the suite passed with (definition of done, point 3). A constraints file that CI installs with would close it.)
+(Carried over: Docker Desktop was not running on 2027-01-02 either. The previous fallback, pinned versions in
+`constraints.txt`, is done. Without Docker no gap is left that needs neither a model nor the owner, so a session
+without a commit is the right outcome then. The image should install with `-c constraints.txt`.)
 
 Add a `Dockerfile` on Python 3.12 slim: `pip install .`, `playwright install --with-deps chromium`
 (headless shell only if that is enough for the demo), a non-root user, `demo_site/` copied in and
